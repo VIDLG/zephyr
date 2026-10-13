@@ -52,8 +52,11 @@ struct btp_handler {
 };
 
 void tester_register_command_handlers(uint8_t service,
-				      const struct btp_handler *handlers,
-				      size_t num);
+					      const struct btp_handler *handlers,
+					      size_t num);
+
+void tester_register_vendor_command_handlers(const struct btp_handler *handlers,
+						    size_t num);
 
 uint16_t tester_supported_commands(uint8_t service, uint8_t *cmds);
 

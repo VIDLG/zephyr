@@ -31,6 +31,7 @@
 LOG_MODULE_REGISTER(LOG_MODULE_NAME, CONFIG_BTTESTER_LOG_LEVEL);
 
 #include "btp/btp.h"
+#include "btp/btp_blehub_attestation.h"
 
 #define STACKSIZE CONFIG_BTTESTER_BTP_CMD_THREAD_STACK_SIZE
 static K_THREAD_STACK_DEFINE(stack, STACKSIZE);
@@ -55,6 +56,11 @@ static struct {
 	size_t num;
 } service_handler[BTP_SERVICE_ID_COUNT];
 
+static struct {
+	const struct btp_handler *handlers;
+	size_t num;
+} vendor_handler;
+
 static struct net_buf_simple *rsp_buf = NET_BUF_SIMPLE(BTP_MTU);
 static K_MUTEX_DEFINE(rsp_buf_mutex);
 
@@ -74,20 +80,40 @@ void tester_register_command_handlers(uint8_t service,
 	service_handler[service].num = num;
 }
 
+void tester_register_vendor_command_handlers(const struct btp_handler *handlers,
+					     size_t num)
+{
+	__ASSERT_NO_MSG(vendor_handler.handlers == NULL);
+
+	vendor_handler.handlers = handlers;
+	vendor_handler.num = num;
+}
+
+static const struct btp_handler *find_handler(const struct btp_handler *handlers,
+					       size_t num, uint8_t opcode)
+{
+	for (size_t i = 0U; i < num; i++) {
+		if (handlers[i].opcode == opcode) {
+			return &handlers[i];
+		}
+	}
+
+	return NULL;
+}
+
 static const struct btp_handler *find_btp_handler(uint8_t service, uint8_t opcode)
 {
+	if (service == BTP_SERVICE_ID_BLEHUB) {
+		return find_handler(vendor_handler.handlers, vendor_handler.num, opcode);
+	}
+
 	if ((service > BTP_SERVICE_ID_MAX) ||
 	    (service_handler[service].handlers == NULL)) {
 		return NULL;
 	}
 
-	for (uint8_t i = 0; i < service_handler[service].num; i++) {
-		if (service_handler[service].handlers[i].opcode == opcode) {
-			return &service_handler[service].handlers[i];
-		}
-	}
-
-	return NULL;
+	return find_handler(service_handler[service].handlers,
+			   service_handler[service].num, opcode);
 }
 
 static void cmd_handler(void *p1, void *p2, void *p3)
@@ -255,6 +281,7 @@ void tester_init(void)
 
 	/* core service is always available */
 	tester_init_core();
+	tester_init_blehub_attestation();
 
 	tester_send_with_index(BTP_SERVICE_ID_CORE, BTP_CORE_EV_IUT_READY,
 			      BTP_INDEX_NONE, NULL, 0);
@@ -372,11 +399,20 @@ void tester_rsp(uint8_t service, uint8_t opcode, uint8_t status)
 uint16_t tester_supported_commands(uint8_t service, uint8_t *cmds)
 {
 	uint8_t opcode_max = 0;
+	const struct btp_handler *handlers;
+	size_t num;
 
-	__ASSERT_NO_MSG(service <= BTP_SERVICE_ID_MAX);
+	if (service == BTP_SERVICE_ID_BLEHUB) {
+		handlers = vendor_handler.handlers;
+		num = vendor_handler.num;
+	} else {
+		__ASSERT_NO_MSG(service <= BTP_SERVICE_ID_MAX);
+		handlers = service_handler[service].handlers;
+		num = service_handler[service].num;
+	}
 
-	for (size_t i = 0; i < service_handler[service].num; i++) {
-		const struct btp_handler *handler = &service_handler[service].handlers[i];
+	for (size_t i = 0U; i < num; i++) {
+		const struct btp_handler *handler = &handlers[i];
 
 		tester_set_bit(cmds, handler->opcode);
 
@@ -386,5 +422,5 @@ uint16_t tester_supported_commands(uint8_t service, uint8_t *cmds)
 	}
 
 	/* bytes used to store supported commands bitmask */
-	return (opcode_max / 8) + 1;
+	return (opcode_max / 8U) + 1U;
 }

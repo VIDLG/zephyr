@@ -15,6 +15,25 @@ config BTTESTER_BTP_CMD_THREAD_STACK_SIZE
 	help
 	  Stack size in byte used by the BTP CMD thread.
 
+config BTTESTER_GATT_READ_HOLD
+	bool "Enable private bounded GATT authorization-read hold"
+	depends on BT
+	default n
+	help
+	  Add private BTP commands that can arm one authorization-protected
+	  GATT attribute read for a bounded interval. This is test-only support
+	  and is disabled by default.
+
+config BTTESTER_GATT_READ_HOLD_TIMEOUT_MS
+	int "GATT read hold timeout in milliseconds"
+	depends on BTTESTER_GATT_READ_HOLD
+	default 5000
+	range 1 60000
+	help
+	  Maximum time that an armed authorization-protected GATT read may wait
+	  for the matching remote read and release or abort command. A timeout
+	  fails the read closed with ATT authorization error.
+
 config BTTESTER_L2CAP_DATA_POOL_COUNT
 	int "L2CAP Service data pool count"
 	depends on BT_CLASSIC
@@ -23,6 +42,88 @@ config BTTESTER_L2CAP_DATA_POOL_COUNT
 	range BT_L2CAP_MAX_WINDOW_SIZE 255
 	help
 	  Data pool count of L2CAP service.
+
+menuconfig BTTESTER_BLEHUB_ATTESTATION
+	bool "BleHub fixture image attestation"
+	default n
+	help
+	  Enable the read-only BleHub vendor command that reports the
+	  immutable identity and capabilities of this Tester image.
+
+if BTTESTER_BLEHUB_ATTESTATION
+
+config BTTESTER_BLEHUB_IMAGE_ID
+	string "BleHub fixture image ID"
+	help
+	  Tracked identity of the fixture image.
+
+config BTTESTER_BLEHUB_IMAGE_VERSION
+	string "BleHub fixture image version"
+	help
+	  Tracked version of the fixture image.
+
+config BTTESTER_BLEHUB_IMAGE_SHA256
+	string "BleHub fixture image SHA-256"
+	help
+	  Lowercase SHA-256 value injected by the image build pipeline.
+
+config BTTESTER_BLEHUB_BOARD
+	string "BleHub fixture board"
+	help
+	  Canonical Zephyr board name for this fixture image.
+
+config BTTESTER_BLEHUB_PROFILE_ID
+	string "BleHub fixture profile ID"
+	help
+	  Tracked RF profile identity advertised by this image.
+
+config BTTESTER_BLEHUB_SERVICE_UUID
+	string "BleHub fixture service UUID"
+	help
+	  Canonical hyphenated service UUID reported in the attestation.
+
+config BTTESTER_BLEHUB_LOCAL_NAME
+	string "BleHub fixture local name"
+	help
+	  Local name advertised by this fixture image.
+
+config BTTESTER_BLEHUB_CAPABILITY_COUNT
+	int "BleHub fixture capability count"
+	range 1 8
+	default 1
+
+config BTTESTER_BLEHUB_CAPABILITY_0
+	string "BleHub fixture capability 0"
+
+config BTTESTER_BLEHUB_CAPABILITY_1
+	string "BleHub fixture capability 1"
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_2
+	string "BleHub fixture capability 2"
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_3
+	string "BleHub fixture capability 3"
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_4
+	string "BleHub fixture capability 4"
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_5
+	string "BleHub fixture capability 5"
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_6
+	string "BleHub fixture capability 6"
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_7
+	string "BleHub fixture capability 7"
+	default ""
+
+endif
 
 endmenu
 
