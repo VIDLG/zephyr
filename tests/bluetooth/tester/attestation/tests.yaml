@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+common:
+  tags:
+    - bluetooth
+  platform_allow:
+    - native_sim
+    - nrf52840dk/nrf52840
+  integration_platforms:
+    - native_sim
+
+tests:
+  bluetooth.tester.attestation.generic: {}
+  bluetooth.tester.attestation.single:
+    extra_configs:
+      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT=1
+      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_0="single-probe"
+      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_1=""
+  bluetooth.tester.attestation.boundary:
+    extra_configs:
+      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_1="12345678901234567890123456789012"
+  bluetooth.tester.attestation.empty:
+    extra_configs:
+      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_1=""
+      - CONFIG_TEST_ATTESTATION_INVALID=y
+  bluetooth.tester.attestation.duplicate:
+    extra_configs:
+      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_1="read-probe"
+      - CONFIG_TEST_ATTESTATION_INVALID=y
+  bluetooth.tester.attestation.oversize:
+    extra_configs:
+      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_1="123456789012345678901234567890123"
+      - CONFIG_TEST_ATTESTATION_INVALID=y
