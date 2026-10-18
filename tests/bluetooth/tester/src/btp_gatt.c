@@ -30,6 +30,7 @@
 #include <sys/types.h>
 
 #include "btp/btp.h"
+#include "att_fault.h"
 
 #define LOG_MODULE_NAME bttester_gatt
 LOG_MODULE_REGISTER(LOG_MODULE_NAME, CONFIG_BTTESTER_LOG_LEVEL);
@@ -37,33 +38,6 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME, CONFIG_BTTESTER_LOG_LEVEL);
 #define MAX_BUFFER_SIZE 2048
 #define MAX_UUID_LEN 16
 
-#if defined(CONFIG_BTTESTER_GATT_READ_HOLD)
-/* Private BTP opcodes; the public GATT command range currently ends at 0x23. */
-#define BTP_GATT_READ_HOLD_ARM     0x24
-#define BTP_GATT_READ_HOLD_RELEASE 0x25
-#define BTP_GATT_READ_HOLD_ABORT   0x26
-#define BTP_GATT_READ_HOLD_STATUS  0x27
-
-struct btp_gatt_read_hold_arm_cmd {
-	uint16_t handle;
-} __packed;
-
-struct btp_gatt_read_hold_arm_rp {
-	uint32_t sequence;
-	uint16_t handle;
-} __packed;
-
-struct btp_gatt_read_hold_control_cmd {
-	uint32_t sequence;
-	uint16_t handle;
-} __packed;
-
-struct btp_gatt_read_hold_status_rp {
-	uint8_t state;
-	uint32_t sequence;
-	uint16_t handle;
-} __packed;
-#endif
 
 #define MAX_SUBSCRIPTIONS 2
 
@@ -204,6 +178,11 @@ static struct bt_gatt_attr *gatt_db_add(const struct bt_gatt_attr *pattern,
 
 	/* Return NULL if database is full */
 	if (attr_count >= SERVER_MAX_ATTRIBUTES - 1U) {
+		return NULL;
+	}
+
+	if (ROUND_UP(uuid_size, 4) + ROUND_UP(user_data_len, 4) >
+	    net_buf_headroom(server_buf)) {
 		return NULL;
 	}
 
@@ -351,270 +330,19 @@ enum {
 	GATT_VALUE_WRITE_AUTHOR_FLAG,
 };
 
-#if defined(CONFIG_BTTESTER_GATT_READ_HOLD)
-enum read_hold_state {
-	READ_HOLD_IDLE = 0,
-	READ_HOLD_ARMED,
-	READ_HOLD_WAITING,
-	READ_HOLD_RELEASE_REQUESTED,
-	READ_HOLD_ABORT_REQUESTED,
-	READ_HOLD_RELEASED,
-	READ_HOLD_ABORTED,
-	READ_HOLD_EXPIRED,
-	READ_HOLD_PREPARING,
-};
-
-static K_SEM_DEFINE(read_hold_sem, 0, 1);
-static struct k_spinlock read_hold_lock;
-static enum read_hold_state read_hold_state;
-static uint32_t read_hold_sequence;
-static uint16_t read_hold_handle;
-
-static uint8_t read_hold_arm(const void *cmd, uint16_t cmd_len,
-				    void *rsp, uint16_t *rsp_len)
-{
-	const struct btp_gatt_read_hold_arm_cmd *cp = cmd;
-	struct btp_gatt_read_hold_arm_rp *rp = rsp;
-	k_spinlock_key_t key;
-	uint32_t next;
-	uint16_t handle;
-
-	if (cmd_len != sizeof(*cp)) {
-		return BTP_STATUS_FAILED;
-	}
-
-	handle = sys_le16_to_cpu(cp->handle);
-	if (handle == 0U) {
-		return BTP_STATUS_FAILED;
-	}
-
-	key = k_spin_lock(&read_hold_lock);
-	switch (read_hold_state) {
-	case READ_HOLD_IDLE:
-	case READ_HOLD_RELEASED:
-	case READ_HOLD_ABORTED:
-	case READ_HOLD_EXPIRED:
-		break;
-	default:
-		/* Do not replace an armed or active one-shot hold. */
-		k_spin_unlock(&read_hold_lock, key);
-		return BTP_STATUS_FAILED;
-	}
-
-	next = read_hold_sequence + 1U;
-	if (next == 0U) {
-		next = 1U;
-	}
-
-	read_hold_sequence = next;
-	read_hold_handle = handle;
-	read_hold_state = READ_HOLD_PREPARING;
-	k_spin_unlock(&read_hold_lock, key);
-
-	/* Clear any late give before making this generation claimable. */
-	k_sem_reset(&read_hold_sem);
-
-	key = k_spin_lock(&read_hold_lock);
-	if (read_hold_state != READ_HOLD_PREPARING ||
-	    read_hold_sequence != next || read_hold_handle != handle) {
-		k_spin_unlock(&read_hold_lock, key);
-		return BTP_STATUS_FAILED;
-	}
-
-	read_hold_state = READ_HOLD_ARMED;
-	k_spin_unlock(&read_hold_lock, key);
-
-	rp->sequence = sys_cpu_to_le32(next);
-	rp->handle = sys_cpu_to_le16(handle);
-	*rsp_len = sizeof(*rp);
-
-	return BTP_STATUS_SUCCESS;
-}
-
-static bool read_hold_local_read_rejected(uint16_t handle)
-{
-	k_spinlock_key_t key;
-	bool rejected;
-
-	key = k_spin_lock(&read_hold_lock);
-	rejected = (read_hold_handle == handle) &&
-			   (read_hold_state == READ_HOLD_PREPARING ||
-			    read_hold_state == READ_HOLD_ARMED ||
-			    read_hold_state == READ_HOLD_WAITING ||
-			    read_hold_state == READ_HOLD_RELEASE_REQUESTED ||
-			    read_hold_state == READ_HOLD_ABORT_REQUESTED);
-	k_spin_unlock(&read_hold_lock, key);
-
-	return rejected;
-}
-
-/* Claim the arm exactly once, before waiting for release or abort. */
-static bool read_hold_claim(uint16_t handle, uint32_t *sequence)
-{
-	k_spinlock_key_t key;
-
-	key = k_spin_lock(&read_hold_lock);
-	if (read_hold_state != READ_HOLD_ARMED || read_hold_handle != handle) {
-		k_spin_unlock(&read_hold_lock, key);
-		return false;
-	}
-
-	read_hold_state = READ_HOLD_WAITING;
-	*sequence = read_hold_sequence;
-	k_spin_unlock(&read_hold_lock, key);
-
-	return true;
-}
-
-static bool read_hold_wait(uint32_t sequence)
-{
-	k_spinlock_key_t key;
-	bool release = false;
-	int err;
-
-	/* A timed-out wait always wins a release race and fails the read closed. */
-	err = k_sem_take(&read_hold_sem,
-			K_MSEC(CONFIG_BTTESTER_GATT_READ_HOLD_TIMEOUT_MS));
-
-	key = k_spin_lock(&read_hold_lock);
-	if (read_hold_sequence != sequence) {
-		k_spin_unlock(&read_hold_lock, key);
-		return false;
-	}
-
-	if (err != 0) {
-		read_hold_state = READ_HOLD_EXPIRED;
-		k_spin_unlock(&read_hold_lock, key);
-
-		/* Consume a give that raced after the finite wait expired. */
-		(void)k_sem_take(&read_hold_sem, K_NO_WAIT);
-		return false;
-	}
-
-	switch (read_hold_state) {
-	case READ_HOLD_RELEASE_REQUESTED:
-		read_hold_state = READ_HOLD_RELEASED;
-		release = true;
-		break;
-	case READ_HOLD_ABORT_REQUESTED:
-		read_hold_state = READ_HOLD_ABORTED;
-		break;
-	case READ_HOLD_WAITING:
-		read_hold_state = READ_HOLD_EXPIRED;
-		break;
-	default:
-		/* Any unexpected transition fails closed. */
-		break;
-	}
-
-	k_spin_unlock(&read_hold_lock, key);
-
-	return release;
-}
-
-static uint8_t read_hold_status(const void *cmd, uint16_t cmd_len,
-				       void *rsp, uint16_t *rsp_len)
-{
-	struct btp_gatt_read_hold_status_rp *rp = rsp;
-	k_spinlock_key_t key;
-
-	ARG_UNUSED(cmd);
-	ARG_UNUSED(cmd_len);
-
-	key = k_spin_lock(&read_hold_lock);
-	rp->state = read_hold_state;
-	rp->sequence = sys_cpu_to_le32(read_hold_sequence);
-	rp->handle = sys_cpu_to_le16(read_hold_handle);
-	k_spin_unlock(&read_hold_lock, key);
-
-	*rsp_len = sizeof(*rp);
-	return BTP_STATUS_SUCCESS;
-}
-
-static uint8_t read_hold_control(const void *cmd, uint16_t cmd_len,
-					void *rsp, uint16_t *rsp_len, bool abort)
-{
-	const struct btp_gatt_read_hold_control_cmd *cp = cmd;
-	k_spinlock_key_t key;
-	uint32_t sequence;
-	uint16_t handle;
-
-	ARG_UNUSED(rsp);
-	ARG_UNUSED(rsp_len);
-
-	if (cmd_len != sizeof(*cp)) {
-		return BTP_STATUS_FAILED;
-	}
-
-	sequence = sys_le32_to_cpu(cp->sequence);
-	handle = sys_le16_to_cpu(cp->handle);
-
-	key = k_spin_lock(&read_hold_lock);
-	if (read_hold_sequence != sequence || read_hold_handle != handle) {
-		k_spin_unlock(&read_hold_lock, key);
-		return BTP_STATUS_FAILED;
-	}
-
-	if (abort && read_hold_state == READ_HOLD_ARMED) {
-		read_hold_state = READ_HOLD_ABORTED;
-		k_spin_unlock(&read_hold_lock, key);
-		return BTP_STATUS_SUCCESS;
-	}
-
-	if (read_hold_state != READ_HOLD_WAITING) {
-		k_spin_unlock(&read_hold_lock, key);
-		return BTP_STATUS_FAILED;
-	}
-
-	read_hold_state = abort ? READ_HOLD_ABORT_REQUESTED :
-				 READ_HOLD_RELEASE_REQUESTED;
-	k_spin_unlock(&read_hold_lock, key);
-
-	/* Give only after publishing the request so the callback cannot miss it. */
-	k_sem_give(&read_hold_sem);
-
-	return BTP_STATUS_SUCCESS;
-}
-
-static uint8_t read_hold_release(const void *cmd, uint16_t cmd_len,
-					 void *rsp, uint16_t *rsp_len)
-{
-	return read_hold_control(cmd, cmd_len, rsp, rsp_len, false);
-}
-
-static uint8_t read_hold_abort(const void *cmd, uint16_t cmd_len,
-				       void *rsp, uint16_t *rsp_len)
-{
-	return read_hold_control(cmd, cmd_len, rsp, rsp_len, true);
-}
-#endif
-
 static ssize_t read_value(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			  void *buf, uint16_t len, uint16_t offset)
 {
 	const struct gatt_value *value = attr->user_data;
 
 	if (tester_test_bit(value->flags, GATT_VALUE_READ_AUTHOR_FLAG)) {
-#if defined(CONFIG_BTTESTER_GATT_READ_HOLD)
-		uint32_t sequence;
-
-		if (conn == NULL || offset != 0U ||
-		    !read_hold_claim(attr->handle, &sequence) ||
-		    !read_hold_wait(sequence)) {
-			return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
-		}
-#else
 		return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
-#endif
 	}
-
-	if ((attr->perm & GATT_PERM_ENC_READ_MASK) && (conn != NULL) &&
-	    (value->enc_key_size > bt_conn_enc_key_size(conn))) {
+	if ((attr->perm & GATT_PERM_ENC_READ_MASK) != 0U && conn != NULL &&
+	    value->enc_key_size > bt_conn_enc_key_size(conn)) {
 		return BT_GATT_ERR(BT_ATT_ERR_ENCRYPTION_KEY_SIZE);
 	}
-
-	return bt_gatt_attr_read(conn, attr, buf, len, offset, value->data,
-				 value->len);
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, value->data, value->len);
 }
 
 static void attr_value_changed_ev(uint16_t handle, const uint8_t *value, uint16_t len)
@@ -668,6 +396,60 @@ static ssize_t write_value(struct bt_conn *conn,
 
 	return len;
 }
+
+#if defined(CONFIG_BTTESTER_ATT_FAULT)
+static bool fault_target_snapshot(struct bt_conn *conn, uint16_t handle, uint8_t operation,
+				  uint8_t *bytes, uint8_t *length)
+{
+	for (size_t i = 0U; i < attr_count; i++) {
+		const struct bt_gatt_attr *attr = &server_db[i];
+		const struct gatt_value *value = attr->user_data;
+
+		if (attr->handle != handle || server_reset_failed) {
+			continue;
+		}
+		if (operation == 2U) {
+			const struct bt_gatt_ccc_managed_user_data *ccc_data = attr->user_data;
+			uint16_t current = 0U;
+			struct bt_conn_info info;
+
+			if (bt_conn_get_info(conn, &info) != 0) {
+				return false;
+			}
+			if (attr->write != bt_gatt_attr_write_ccc || ccc_data == NULL ||
+			    ccc_find_by_ccc(attr) < 0) {
+				return false;
+			}
+			for (size_t j = 0U; j < ARRAY_SIZE(ccc_data->cfg); j++) {
+				if (ccc_data->cfg[j].id == info.id &&
+				    bt_addr_le_eq(&ccc_data->cfg[j].peer, bt_conn_get_dst(conn))) {
+					current = ccc_data->cfg[j].value;
+				}
+			}
+			sys_put_le16(current, bytes);
+			*length = 2U;
+			return true;
+		}
+		if (value == NULL || attr->read != read_value || value->len >
+		    BT_ATT_FAULT_VALUE_MAX || (operation == 1U && attr->write != write_value) ||
+		    (operation == 1U &&
+		     (attr->perm & (BT_GATT_PERM_WRITE | GATT_PERM_ENC_WRITE_MASK)) == 0U) ||
+		    (operation == 3U &&
+		     (attr->perm & (BT_GATT_PERM_READ | GATT_PERM_ENC_READ_MASK)) == 0U)) {
+			return false;
+		}
+		*length = value->len;
+		memcpy(bytes, value->data, value->len);
+		return true;
+	}
+	return false;
+}
+
+static const struct bt_att_fault_target fault_target = {
+	.snapshot = fault_target_snapshot,
+	.evidence_pending = tester_fault_evidence_pending,
+};
+#endif
 
 struct add_characteristic {
 	uint16_t char_id;
@@ -811,7 +593,8 @@ static struct bt_gatt_attr *add_ccc(struct bt_gatt_attr *attr)
 	}
 
 	/* Add CCC descriptor to GATT database */
-	attr_desc = gatt_db_add(&ccc, 0);
+	/* Each descriptor owns its managed peer configuration, not a shared template. */
+		attr_desc = gatt_db_add(&ccc, sizeof(struct bt_gatt_ccc_managed_user_data));
 	if (!attr_desc) {
 		return NULL;
 	}
@@ -2566,6 +2349,7 @@ static uint8_t reset_server(const void *cmd, uint16_t cmd_len, void *rsp,
 		return BTP_STATUS_FAILED;
 	}
 
+
 	ARG_UNUSED(cmd);
 	ARG_UNUSED(cmd_len);
 	ARG_UNUSED(rsp);
@@ -2746,20 +2530,13 @@ static uint8_t get_attr_val_rp(const struct bt_gatt_attr *attr, uint16_t handle,
 	do {
 		to_read = net_buf_simple_tailroom(buf);
 
-#if defined(CONFIG_BTTESTER_GATT_READ_HOLD)
-		if (read_hold_local_read_rejected(attr->handle)) {
-			rp->att_response = BT_ATT_ERR_AUTHORIZATION;
-			break;
-		}
-#endif
 
 		if (!attr->read) {
 			rp->att_response = BT_ATT_ERR_READ_NOT_PERMITTED;
 			break;
 		}
 
-		read = attr->read(conn, attr, buf->data + buf->len, to_read,
-				  rp->value_length);
+		read = attr->read(conn, attr, buf->data + buf->len, to_read, rp->value_length);
 		if (read < 0) {
 			rp->att_response = err_to_att(read);
 			break;
@@ -3083,32 +2860,13 @@ static const struct btp_handler handlers[] = {
 		.expect_len = sizeof(struct btp_gatt_remove_handle_from_db_cmd),
 		.func = remove_by_handle_from_db,
 	},
-#if defined(CONFIG_BTTESTER_GATT_READ_HOLD)
-	{
-		.opcode = BTP_GATT_READ_HOLD_ARM,
-		.expect_len = sizeof(struct btp_gatt_read_hold_arm_cmd),
-		.func = read_hold_arm,
-	},
-	{
-		.opcode = BTP_GATT_READ_HOLD_RELEASE,
-		.expect_len = sizeof(struct btp_gatt_read_hold_control_cmd),
-		.func = read_hold_release,
-	},
-	{
-		.opcode = BTP_GATT_READ_HOLD_ABORT,
-		.expect_len = sizeof(struct btp_gatt_read_hold_control_cmd),
-		.func = read_hold_abort,
-	},
-	{
-		.opcode = BTP_GATT_READ_HOLD_STATUS,
-		.expect_len = 0,
-		.func = read_hold_status,
-	},
-#endif
 };
 
 uint8_t tester_init_gatt(void)
 {
+#if defined(CONFIG_BTTESTER_ATT_FAULT)
+	bt_att_fault_register(&fault_target);
+#endif
 	server_buf = net_buf_alloc(&server_pool, K_NO_WAIT);
 	if (!server_buf) {
 		return BTP_STATUS_FAILED;
