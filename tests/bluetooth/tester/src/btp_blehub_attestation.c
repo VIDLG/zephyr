@@ -17,13 +17,14 @@
 
 #include "btp/btp.h"
 #include "btp/btp_blehub_attestation.h"
+#include "att_fault.h"
 
 #if defined(CONFIG_BTTESTER_BLEHUB_ATTESTATION)
 
 #define BLEHUB_ATTESTATION_OPCODE 0x01U
 #define BLEHUB_ATTESTATION_SCHEMA_VERSION 1U
 #define BLEHUB_ATTESTATION_FIELD_COUNT 8U
-#define BLEHUB_ATTESTATION_CAPABILITY_MAX 8U
+#define BLEHUB_ATTESTATION_CAPABILITY_MAX 16U
 #define BLEHUB_ATTESTATION_SHA256_TEXT_LENGTH 64U
 #define BLEHUB_ATTESTATION_UUID_TEXT_LENGTH 36U
 #define BLEHUB_ATTESTATION_DIGEST_SLOT_MARKER \
@@ -47,6 +48,14 @@ BUILD_ASSERT(sizeof(CONFIG_BTTESTER_BLEHUB_SERVICE_UUID) ==
 BUILD_ASSERT(CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT >= 1);
 BUILD_ASSERT(CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT <=
 		     BLEHUB_ATTESTATION_CAPABILITY_MAX);
+
+BUILD_ASSERT(sizeof(CONFIG_BTTESTER_BLEHUB_IMAGE_ID) +
+	     sizeof(CONFIG_BTTESTER_BLEHUB_IMAGE_VERSION) +
+	     sizeof(CONFIG_BTTESTER_BLEHUB_BOARD) + sizeof(CONFIG_BTTESTER_BLEHUB_PROFILE_ID) +
+	     sizeof(CONFIG_BTTESTER_BLEHUB_LOCAL_NAME) - 5U <= 320U);
+#if defined(CONFIG_BTTESTER_ATT_FAULT)
+BUILD_ASSERT(CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT == 11);
+#endif
 
 struct blehub_attestation_digest_slot {
 	char marker[sizeof(BLEHUB_ATTESTATION_DIGEST_SLOT_MARKER) - 1U];
@@ -155,6 +164,14 @@ static const char *capability_at(size_t index)
 		CONFIG_BTTESTER_BLEHUB_CAPABILITY_5,
 		CONFIG_BTTESTER_BLEHUB_CAPABILITY_6,
 		CONFIG_BTTESTER_BLEHUB_CAPABILITY_7,
+		CONFIG_BTTESTER_BLEHUB_CAPABILITY_8,
+		CONFIG_BTTESTER_BLEHUB_CAPABILITY_9,
+		CONFIG_BTTESTER_BLEHUB_CAPABILITY_10,
+		CONFIG_BTTESTER_BLEHUB_CAPABILITY_11,
+		CONFIG_BTTESTER_BLEHUB_CAPABILITY_12,
+		CONFIG_BTTESTER_BLEHUB_CAPABILITY_13,
+		CONFIG_BTTESTER_BLEHUB_CAPABILITY_14,
+		CONFIG_BTTESTER_BLEHUB_CAPABILITY_15,
 	};
 
 	return capabilities[index];
@@ -165,12 +182,26 @@ static bool append_capabilities(uint8_t *response, size_t *offset)
 	uint8_t encoded[BTP_DATA_MAX_SIZE];
 	size_t encoded_len = 1U;
 
+#if defined(CONFIG_BTTESTER_ATT_FAULT)
+	static const char *const required[] = {
+		"normal-rf", "gatt-reset", "notification", "indication", "passive-disconnect",
+		"att-read-fault-v2", "att-write-fault-v2", "att-ccc-fault-v2",
+		"att-precommit-defer-v2", "att-fault-arm-timeout-10000",
+		"att-fault-hold-timeout-20000",
+	};
+
+	for (size_t i = 0U; i < ARRAY_SIZE(required); i++) {
+		if (strcmp(required[i], capability_at(i)) != 0) {
+			return false;
+		}
+	}
+#endif
 	encoded[0] = CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT;
 	for (size_t i = 0U; i < CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT; i++) {
 		const char *capability = capability_at(i);
 		size_t length = strlen(capability);
 
-		if ((length == 0U) || (length > UINT8_MAX)) {
+		if ((length == 0U) || (length > 32U)) {
 			return false;
 		}
 
@@ -234,6 +265,38 @@ static uint8_t read_image_attestation(const void *cmd, uint16_t cmd_len,
 	return BTP_STATUS_SUCCESS;
 }
 
+#if defined(CONFIG_BTTESTER_ATT_FAULT)
+#define FAULT_CONTROL(name, code) \
+	static uint8_t name##_owner(const void *cmd, uint16_t len, \
+				    void *rsp, uint16_t *rsp_len) \
+	{ \
+		return bt_att_fault_command(code, cmd, len, rsp, rsp_len); \
+	} \
+	static uint8_t name(const void *cmd, uint16_t len, void *rsp, uint16_t *rsp_len) \
+	{ \
+		uint8_t result = bt_att_fault_call(name##_owner, cmd, len, rsp, rsp_len); \
+		if (result != BTP_STATUS_SUCCESS) { \
+			uint8_t *bytes = rsp; \
+			bytes[0] = 2U; \
+			bytes[1] = 7U; \
+			*rsp_len = 2U; \
+		} \
+		return BTP_STATUS_SUCCESS; \
+	}
+
+FAULT_CONTROL(fault_limits, 0x10U)
+FAULT_CONTROL(fault_arm_write, 0x11U)
+FAULT_CONTROL(fault_arm_ccc, 0x12U)
+FAULT_CONTROL(fault_resolve, 0x13U)
+FAULT_CONTROL(fault_abort, 0x14U)
+FAULT_CONTROL(fault_status, 0x15U)
+FAULT_CONTROL(fault_arm_read, 0x16U)
+
+#define FAULT_HANDLER(code, name) \
+	{ .opcode = code, .index = BTP_INDEX_NONE, \
+	  .expect_len = BTP_HANDLER_LENGTH_VARIABLE, .func = name }
+#endif
+
 static const struct btp_handler handlers[] = {
 	{
 		.opcode = BLEHUB_ATTESTATION_OPCODE,
@@ -241,6 +304,15 @@ static const struct btp_handler handlers[] = {
 		.expect_len = 0,
 		.func = read_image_attestation,
 	},
+#if defined(CONFIG_BTTESTER_ATT_FAULT)
+	FAULT_HANDLER(0x10U, fault_limits),
+	FAULT_HANDLER(0x11U, fault_arm_write),
+	FAULT_HANDLER(0x12U, fault_arm_ccc),
+	FAULT_HANDLER(0x13U, fault_resolve),
+	FAULT_HANDLER(0x14U, fault_abort),
+	FAULT_HANDLER(0x15U, fault_status),
+	FAULT_HANDLER(0x16U, fault_arm_read),
+#endif
 };
 
 uint8_t tester_init_blehub_attestation(void)

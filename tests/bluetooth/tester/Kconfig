@@ -15,24 +15,17 @@ config BTTESTER_BTP_CMD_THREAD_STACK_SIZE
 	help
 	  Stack size in byte used by the BTP CMD thread.
 
-config BTTESTER_GATT_READ_HOLD
-	bool "Enable private bounded GATT authorization-read hold"
-	depends on BT
+config BTTESTER_ATT_FAULT
+	bool "BleHub nonblocking ATT fault controls"
+	depends on BT_MAX_CONN = 1
+	depends on !BT_EATT
+	select BT_TESTING
+	select BT_TESTING_ATT_FAULT
+	select BTTESTER_BLEHUB_ATTESTATION
 	default n
 	help
-	  Add private BTP commands that can arm one authorization-protected
-	  GATT attribute read for a bounded interval. This is test-only support
-	  and is disabled by default.
-
-config BTTESTER_GATT_READ_HOLD_TIMEOUT_MS
-	int "GATT read hold timeout in milliseconds"
-	depends on BTTESTER_GATT_READ_HOLD
-	default 5000
-	range 1 60000
-	help
-	  Maximum time that an armed authorization-protected GATT read may wait
-	  for the matching remote read and release or abort command. A timeout
-	  fails the read closed with ATT authorization error.
+	  Enable forward-only version 2 READ, response-write and managed CCC
+	  fault controls. No GATT callback waits for a host release command.
 
 config BTTESTER_L2CAP_DATA_POOL_COUNT
 	int "L2CAP Service data pool count"
@@ -89,38 +82,82 @@ config BTTESTER_BLEHUB_LOCAL_NAME
 
 config BTTESTER_BLEHUB_CAPABILITY_COUNT
 	int "BleHub fixture capability count"
-	range 1 8
+	range 1 16
+	default 11 if BTTESTER_ATT_FAULT
 	default 1
 
 config BTTESTER_BLEHUB_CAPABILITY_0
 	string "BleHub fixture capability 0"
+	default "normal-rf" if BTTESTER_ATT_FAULT
 
 config BTTESTER_BLEHUB_CAPABILITY_1
 	string "BleHub fixture capability 1"
+	default "gatt-reset" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_2
 	string "BleHub fixture capability 2"
+	default "notification" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_3
 	string "BleHub fixture capability 3"
+	default "indication" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_4
 	string "BleHub fixture capability 4"
+	default "passive-disconnect" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_5
 	string "BleHub fixture capability 5"
+	default "att-read-fault-v2" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_6
 	string "BleHub fixture capability 6"
+	default "att-write-fault-v2" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_7
 	string "BleHub fixture capability 7"
+	default "att-ccc-fault-v2" if BTTESTER_ATT_FAULT
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_8
+	string "BleHub fixture capability 8"
+	default "att-precommit-defer-v2" if BTTESTER_ATT_FAULT
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_9
+	string "BleHub fixture capability 9"
+	default "att-fault-arm-timeout-10000" if BTTESTER_ATT_FAULT
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_10
+	string "BleHub fixture capability 10"
+	default "att-fault-hold-timeout-20000" if BTTESTER_ATT_FAULT
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_11
+	string "BleHub fixture capability 11"
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_12
+	string "BleHub fixture capability 12"
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_13
+	string "BleHub fixture capability 13"
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_14
+	string "BleHub fixture capability 14"
+	default ""
+
+config BTTESTER_BLEHUB_CAPABILITY_15
+	string "BleHub fixture capability 15"
 	default ""
 
 endif

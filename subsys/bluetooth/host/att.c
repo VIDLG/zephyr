@@ -37,6 +37,8 @@
 #include <sys/types.h>
 
 #include "att_internal.h"
+#include "att_fault.h"
+
 #include "common/bt_str.h"
 #include "conn_internal.h"
 #include "gatt_internal.h"
@@ -46,6 +48,20 @@
 
 #define LOG_LEVEL CONFIG_BT_ATT_LOG_LEVEL
 LOG_MODULE_REGISTER(bt_att);
+
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+static bool att_fault_recv(struct bt_att_chan *chan, uint8_t opcode, struct net_buf *buf);
+static void att_fault_detach(struct bt_att_chan *chan);
+static void att_fault_connected(struct bt_att_chan *chan);
+static bool att_fault_release(struct bt_att_chan *chan);
+static void att_fault_callback(uint16_t handle, int result, bool entering);
+static void att_fault_buffer_destroyed(void);
+static void att_fault_resource_failure(struct bt_att_chan *chan);
+static bool att_fault_active(void);
+#if defined(CONFIG_BT_TESTING_ATT_FAULT_REGRESSION)
+static void att_fault_test_response_attempt(uint8_t opcode);
+#endif
+#endif
 
 #define ATT_CHAN(_ch) CONTAINER_OF(_ch, struct bt_att_chan, chan.chan)
 #define ATT_REQ(_node) CONTAINER_OF(_node, struct bt_att_req, node)
@@ -120,6 +136,9 @@ struct bt_att_tx_meta_data {
 	uint16_t attr_count;
 	uint8_t opcode;
 	enum bt_att_chan_opt chan_opt;
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+	bool fault_response;
+#endif
 };
 
 /* ATT channel specific data */
@@ -143,6 +162,10 @@ struct bt_att_chan {
 	/* Index of the BR/EDR connection, L2CAP clears the conn before releasing */
 	uint8_t			br_conn_index;
 #endif /* CONFIG_BT_ATT_BR */
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+	bool fault_pinned;
+	bool fault_released;
+#endif
 };
 
 #if defined(CONFIG_BT_ATT_BR)
@@ -316,6 +339,10 @@ static uint16_t bt_att_mtu(struct bt_att_chan *chan)
 /* ATT connection specific data */
 struct bt_att {
 	struct bt_conn		*conn;
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+	bool fault_pinned;
+	bool fault_reset;
+#endif
 	/* Shared request queue */
 	sys_slist_t		reqs;
 	struct k_fifo		tx_queue;
@@ -568,6 +595,9 @@ static int chan_send(struct bt_att_chan *chan, struct net_buf *buf)
 	hdr = (void *)buf->data;
 
 	LOG_DBG("code 0x%02x", hdr->code);
+#if defined(CONFIG_BT_TESTING_ATT_FAULT_REGRESSION)
+	att_fault_test_response_attempt(hdr->code);
+#endif
 
 	if (!atomic_test_bit(chan->flags, ATT_CONNECTED)) {
 		LOG_ERR("ATT channel not connected");
@@ -902,6 +932,13 @@ static void chan_req_notif_sent(struct bt_att_tx_meta_data *user_data)
 
 static void att_on_sent_cb(struct bt_att_tx_meta_data *meta)
 {
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+	if (meta->fault_response) {
+		/* The dedicated completion observer owns the pinned bearer. */
+		att_fault_buffer_destroyed();
+		return;
+	}
+#endif
 	const att_type_t op_type = att_op_get_type(meta->opcode);
 
 	LOG_DBG("opcode 0x%x", meta->opcode);
@@ -972,7 +1009,11 @@ static struct net_buf *att_pdu_alloc(uint8_t op)
 	case ATT_RESPONSE:
 	case ATT_CONFIRMATION:
 		/* Use a timeout only when responding/confirming */
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+		timeout = att_fault_active() ? K_NO_WAIT : BT_ATT_TIMEOUT;
+#else
 		timeout = BT_ATT_TIMEOUT;
+#endif
 		break;
 	default: {
 		k_tid_t current_thread = k_current_get();
@@ -1033,6 +1074,12 @@ static struct net_buf *bt_att_chan_create_pdu(struct bt_att_chan *chan, uint8_t 
 
 	buf = att_pdu_alloc(op);
 	if (buf == NULL) {
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+		if (att_fault_active() && (att_op_get_type(op) == ATT_RESPONSE ||
+		    att_op_get_type(op) == ATT_CONFIRMATION)) {
+			att_fault_resource_failure(chan);
+		}
+#endif
 		return NULL;
 	}
 
@@ -1686,8 +1733,14 @@ static ssize_t att_chan_read(struct bt_att_chan *chan,
 				  net_buf_tailroom(frag));
 		}
 
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+		att_fault_callback(attr->handle, 0, true);
+#endif
 		read = attr->read(conn, attr, frag->data + frag->len, len,
 				  offset);
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+		att_fault_callback(attr->handle, read, false);
+#endif
 		if (read < 0) {
 			if (total) {
 				return total;
@@ -2349,8 +2402,14 @@ static uint8_t write_cb(const struct bt_gatt_attr *attr, uint16_t handle,
 	}
 
 	/* Write attribute value */
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+	att_fault_callback(handle, 0, true);
+#endif
 	write = attr->write(data->conn, attr, data->value, data->len,
 			    data->offset, flags);
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+	att_fault_callback(handle, write, false);
+#endif
 	if (write < 0 || write != data->len) {
 		data->err = err_to_att(write);
 		return BT_GATT_ITER_STOP;
@@ -3202,6 +3261,9 @@ static uint16_t att_chan_max_rx_pdu(struct bt_att_chan *att_chan)
 	return BT_LOCAL_ATT_MTU_UATT;
 }
 
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+#include "att_fault.inc"
+#endif
 static int bt_att_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
 {
 	struct bt_att_chan *att_chan = ATT_CHAN(chan);
@@ -3230,6 +3292,11 @@ static int bt_att_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
 		return 0;
 	}
 
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+	if (att_fault_recv(att_chan, hdr->code, buf)) {
+		return 0;
+	}
+#endif
 	for (i = 0, handler = NULL; i < ARRAY_SIZE(handlers); i++) {
 		if (hdr->code == handlers[i].op) {
 			handler = &handlers[i];
@@ -3407,9 +3474,18 @@ static struct net_buf *att_create_rsp_pdu(struct bt_att_chan *chan, uint8_t op)
 	struct bt_att_tx_meta_data *data;
 	struct net_buf *buf;
 
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+	buf = net_buf_alloc(&att_pool, att_fault_active() ? K_NO_WAIT : BT_ATT_TIMEOUT);
+#else
 	buf = net_buf_alloc(&att_pool, BT_ATT_TIMEOUT);
+#endif
 	if (!buf) {
 		LOG_ERR("Unable to allocate buffer for op 0x%02x", op);
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+		if (att_fault_active()) {
+			att_fault_resource_failure(chan);
+		}
+#endif
 		return NULL;
 	}
 
@@ -3464,6 +3540,12 @@ static void att_reset(struct bt_att *att)
 	 * and `bt_conn_unref` to follow convention.
 	 */
 	att->conn = NULL;
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+	if (att->fault_pinned) {
+		att->fault_reset = true;
+		return;
+	}
+#endif
 	k_mem_slab_free(&att_slab, (void *)att);
 }
 
@@ -3471,6 +3553,9 @@ static void att_chan_detach(struct bt_att_chan *chan)
 {
 	LOG_DBG("chan %p", chan);
 
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+	att_fault_detach(chan);
+#endif
 	/* Lookups on other threads walk the bearers under the host lock */
 	bt_dev_lock();
 	sys_slist_find_and_remove(&chan->att->chans, &chan->node);
@@ -3557,6 +3642,9 @@ static void bt_att_connected(struct bt_l2cap_chan *chan)
 
 	k_work_init_delayable(&att_chan->timeout_work, att_timeout);
 
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+	att_fault_connected(att_chan);
+#endif
 	bt_gatt_connected(att_chan_get_conn(att_chan));
 
 #if defined(CONFIG_BT_ATT_BR)
@@ -3759,6 +3847,11 @@ static void att_chan_free(struct bt_att_chan *chan)
 	}
 #endif /* CONFIG_BT_ATT_BR */
 
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+	if (att_fault_release(chan)) {
+		return;
+	}
+#endif
 	k_mem_slab_free(&chan_slab, (void *)chan);
 }
 
