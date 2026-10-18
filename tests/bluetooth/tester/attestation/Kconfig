@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+config TEST_ATTESTATION_INVALID
+	bool "Expect capability encoding to fail"
+	default n
+
+source "$(ZEPHYR_BASE)/tests/bluetooth/tester/Kconfig"

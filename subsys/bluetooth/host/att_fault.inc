@@ -834,16 +834,7 @@ static uint8_t fault_arm(uint8_t operation, const uint8_t *cmd, uint16_t len)
 		return FAULT_INVALID;
 	}
 	if (operation == 2U) {
-		uint16_t previous;
-		uint16_t requested;
-
 		if (len != 66U) {
-			return FAULT_INVALID;
-		}
-		previous = sys_get_le16(cmd + 62U);
-		requested = sys_get_le16(cmd + 64U);
-		if (!((previous == 0U && (requested == 1U || requested == 2U)) ||
-		      ((previous == 1U || previous == 2U) && requested == 0U))) {
 			return FAULT_INVALID;
 		}
 		before_len = 2U;

@@ -29,6 +29,9 @@ DEFINE_FLAG_STATIC(discovered);
 static uint8_t value = 0x11U;
 static atomic_t read_calls;
 static atomic_t write_calls;
+static atomic_t ccc_write_calls;
+static atomic_t ccc_changed_calls;
+static uint16_t ccc_requested;
 static uint16_t remote_handle;
 static uint8_t io_error;
 static uint8_t read_back;
@@ -68,12 +71,33 @@ static ssize_t write_value(struct bt_conn *conn, const struct bt_gatt_attr *attr
 	return len;
 }
 
+static ssize_t ccc_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+			 uint16_t requested)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(attr);
+	atomic_inc(&ccc_write_calls);
+	ccc_requested = requested;
+	if (requested == 0x8002U) {
+		return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+	}
+	return sizeof(requested);
+}
+
+static void ccc_changed(const struct bt_gatt_attr *attr, uint16_t changed)
+{
+	ARG_UNUSED(attr);
+	ARG_UNUSED(changed);
+	atomic_inc(&ccc_changed_calls);
+}
+
 BT_GATT_SERVICE_DEFINE(service,
 	BT_GATT_PRIMARY_SERVICE(BT_UUID_DECLARE_16(0xfdf0)),
 	BT_GATT_CHARACTERISTIC(BT_UUID_DECLARE_16(0xfdf1),
 		BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE | BT_GATT_CHRC_NOTIFY,
 		BT_GATT_PERM_READ | BT_GATT_PERM_WRITE, read_value, write_value, NULL),
-	BT_GATT_CCC(NULL, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE));
+	BT_GATT_CCC_WITH_WRITE_CB(ccc_changed, ccc_write,
+				  BT_GATT_PERM_READ | BT_GATT_PERM_WRITE));
 
 static bool snapshot(struct bt_conn *conn, uint16_t handle, uint8_t operation,
 		     uint8_t *bytes, uint8_t *length)
@@ -171,7 +195,7 @@ static void wait_phase(uint8_t phase, uint8_t *rsp)
 	TEST_FAIL("Phase %u not reached, got %u", phase, rsp[57]);
 }
 
-static void arm(uint8_t operation, uint8_t requested)
+static void arm(uint8_t operation, uint16_t requested)
 {
 	uint8_t version = 2U;
 	uint8_t limits[162];
@@ -199,6 +223,10 @@ static void arm(uint8_t operation, uint8_t requested)
 		memcpy(cmd + len, before, 2U);
 		sys_put_le16(requested, cmd + len + 2U);
 		len += 4U;
+		TEST_ASSERT(control(0x12U, cmd, len - 1U, rsp) == 2U && rsp[1] == 6U,
+			    "Short CCC ARM accepted");
+		TEST_ASSERT(control(0x12U, cmd, len + 1U, rsp) == 2U && rsp[1] == 6U,
+			    "Oversized CCC ARM accepted");
 	} else {
 		cmd[len++] = 1U;
 		cmd[len++] = value;
@@ -240,17 +268,31 @@ static K_WORK_DEFINE(observer_block, delay_observers);
 
 static const struct {
 	uint8_t operation;
-	uint8_t requested;
+	uint16_t requested;
 	uint8_t decision;
+	uint8_t normal_error;
 } cases[] = {
-	{1U, 0x22U, 2U},
-	{1U, 0x22U, 1U},
-	{2U, 1U, 2U},
-	{2U, 1U, 1U},
-	{2U, 0U, 2U},
-	{2U, 0U, 1U},
-	{3U, 0U, 1U},
-	{3U, 0U, 0U},
+	{1U, 0x22U, 2U, 0U},
+	{1U, 0x22U, 1U, 0U},
+	{2U, 0U, 1U, 0U},
+	{2U, 1U, 2U, 0U},
+	{2U, 1U, 1U, 0U},
+	{2U, 1U, 1U, 0U},
+	{2U, 2U, 2U, 0U},
+	{2U, 2U, 1U, 0U},
+	{2U, 2U, 1U, 0U},
+	{2U, 1U, 1U, 0U},
+	{2U, 0U, 2U, 0U},
+	{2U, 0U, 1U, 0U},
+	{2U, 0U, 2U, 0U},
+	{2U, 0x8001U, 1U, 0U},
+	{2U, 0x8001U, 1U, 0U},
+	{2U, 0xffffU, 1U, 0U},
+	{2U, 0xffffU, 1U, 0U},
+	{2U, 0x8002U, 1U, BT_ATT_ERR_VALUE_NOT_ALLOWED},
+	{2U, 0U, 1U, 0U},
+	{3U, 0U, 1U, 0U},
+	{3U, 0U, 0U, 0U},
 };
 
 static void peripheral(void)
@@ -267,6 +309,10 @@ static void peripheral(void)
 	for (size_t i = 0U; i < ARRAY_SIZE(cases); i++) {
 		atomic_val_t reads = atomic_get(&read_calls);
 		atomic_val_t writes = atomic_get(&write_calls);
+		atomic_val_t ccc_writes = atomic_get(&ccc_write_calls);
+		atomic_val_t ccc_changes = atomic_get(&ccc_changed_calls);
+		const struct bt_gatt_ccc_managed_user_data *ccc = service.attrs[3].user_data;
+		uint16_t ccc_before = ccc->value;
 		uint8_t previous = value;
 		uint16_t length;
 
@@ -274,7 +320,10 @@ static void peripheral(void)
 		bk_sync_send();
 		wait_phase(2U, rsp);
 		TEST_ASSERT(atomic_get(&read_calls) == reads &&
-			    atomic_get(&write_calls) == writes && value == previous,
+			    atomic_get(&write_calls) == writes && value == previous &&
+			    atomic_get(&ccc_write_calls) == ccc_writes &&
+			    atomic_get(&ccc_changed_calls) == ccc_changes &&
+			    ccc->value == ccc_before,
 			    "Callback/commit occurred before resolution");
 		TEST_ASSERT((sys_get_le16(rsp + 59U) & 7U) == 1U,
 			    "HELD callback/commit flags are false evidence");
@@ -330,9 +379,38 @@ static void peripheral(void)
 		if (cases[i].decision == 2U || cases[i].decision == 0U) {
 			TEST_ASSERT((sys_get_le16(rsp + 59U) & 6U) == 0U,
 				    "Rejected/disconnected callback invoked");
+		} else if (cases[i].normal_error != 0U) {
+			TEST_ASSERT((sys_get_le16(rsp + 59U) & (BIT(1) | BIT(2) | BIT(8))) ==
+				    (BIT(1) | BIT(8)) && rsp[72] == cases[i].normal_error &&
+				    (int16_t)sys_get_le16(rsp + 73U) ==
+				    BT_GATT_ERR(cases[i].normal_error) && rsp[length - 2U] == 6U,
+				    "Normal managed CCC rejection was replaced by a commit");
 		} else if (cases[i].operation != 3U) {
 			TEST_ASSERT((sys_get_le16(rsp + 59U) & 6U) == 6U,
 				    "Real write/CCC commit not observed");
+		}
+		if (cases[i].operation == 2U) {
+			bool commit = cases[i].decision == 1U;
+			uint16_t after = ccc_before;
+			bool cfg_write = commit && (ccc_before != 0U || cases[i].requested != 0U);
+
+			if (commit && cases[i].normal_error == 0U) {
+				after = cases[i].requested;
+				TEST_ASSERT((sys_get_le16(rsp + 59U) & BIT(8)) != 0U &&
+					    rsp[72] == 0U && sys_get_le16(rsp + 73U) == 2U &&
+					    rsp[length - 2U] == 7U,
+					    "CCC success did not preserve the normal callback result");
+			}
+			TEST_ASSERT(rsp[75] == 2U && rsp[78] == 2U && rsp[81] == 2U &&
+				    sys_get_le16(rsp + 76U) == cases[i].requested &&
+				    sys_get_le16(rsp + 79U) == ccc_before &&
+				    sys_get_le16(rsp + 82U) == after && ccc->value == after,
+				    "CCC u16 request/prestate/after receipt changed");
+			TEST_ASSERT(atomic_get(&ccc_write_calls) == ccc_writes + cfg_write &&
+				    (!cfg_write || ccc_requested == cases[i].requested) &&
+				    atomic_get(&ccc_changed_calls) ==
+				    ccc_changes + (after != ccc_before),
+				    "Managed CCC callback execution did not match normal semantics");
 		}
 		if (cases[i].decision == 0U) {
 			uint8_t stale[57] = {2U};
@@ -423,12 +501,13 @@ static void central(void)
 	WAIT_FOR_FLAG(discovered);
 	for (size_t i = 0U; i < ARRAY_SIZE(cases); i++) {
 		static struct bt_gatt_write_params params;
-		uint8_t bytes[2] = {cases[i].requested, 0U};
+		uint8_t bytes[2];
 		uint8_t operation = cases[i].operation;
 		uint8_t decision = cases[i].decision;
 
 		bk_sync_wait();
 		UNSET_FLAG(io_done);
+		sys_put_le16(cases[i].requested, bytes);
 		if (cases[i].operation == 3U) {
 			read_remote();
 		} else {
@@ -458,7 +537,8 @@ static void central(void)
 			WAIT_FOR_FLAG(link_down);
 		} else {
 			WAIT_FOR_FLAG(io_done);
-			TEST_ASSERT(io_error == (decision == 2U ? BT_ATT_ERR_UNLIKELY : 0U),
+			TEST_ASSERT(io_error == (decision == 2U ? BT_ATT_ERR_UNLIKELY :
+								cases[i].normal_error),
 				    "Wrong ATT result %u", io_error);
 			/* A legal next Request must not wait for the old TX observer to drain. */
 			read_remote();

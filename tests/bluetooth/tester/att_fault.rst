@@ -11,8 +11,10 @@ The old GATT read-hold commands 0x24--0x27 and semaphore implementation are not 
 The obsolete read-hold shim harness has been removed.
 
 ``att_fault.conf`` is a compile-only probe with an explicitly zero digest, not a provisionable
-image identity or an installed-image contract. A fixture build must supply its own attested
-identity, normalized digest and exact eleven-capability declaration.
+image identity or an installed-image contract. Its eleven-capability declaration is explicit
+probe configuration, not an engine requirement. A fixture build must supply its own attested
+identity, normalized digest and capabilities; the host enforces the exact fixture family.
+The generic encoder accepts 1--16 distinct, nonempty capability names of at most 32 bytes each.
 
 Wire boundary
 *************
@@ -23,7 +25,10 @@ Integers are little-endian; tickets are encoded field by field, not as padded C 
 
 * 0x10: GET_LIMITS, one-byte version request, 61-byte successful reply.
 * 0x11: ARM_WRITE, 62-byte common header followed by two length-prefixed values.
-* 0x12: ARM_CCC, common header followed by before/requested little-endian u16 values.
+* 0x12: ARM_CCC, exactly 66 bytes: common header followed by before/requested little-endian
+  u16 values. Any exact requested u16 is admissible, including no-op, mode changes and reserved
+  bits, provided the managed target/prestate match. Commit delegates success or rejection to
+  the normal managed CCC path; scenario selection belongs to the host.
 * 0x13: RESOLVE, version + 55-byte ticket + decision (1 commit, 2 reject).
 * 0x14: ABORT, version + ticket.
 * 0x15: STATUS, version + ticket; successful reply is at most 162 bytes.
@@ -84,7 +89,8 @@ Validation boundary
 *******************
 
 ``tests/bsim/bluetooth/host/att/fault`` drives real peer ATT requests through the live host:
-write and CCC commit/reject, read commit, disconnect while read is held, retained receipt and
+write and CCC commit/reject (including no-op, 1/2 mode changes, reserved-bit values and a
+normal managed callback rejection), read commit, disconnect while read is held, retained receipt and
 stale mutation rejection, a second outstanding Request, and a normal queued read while the old
 system-workqueue TX observer is intentionally delayed. These are Linux/BabbleSim tests; an ARM
 Tester build does not execute them or prove scheduling/RF behavior.
@@ -110,6 +116,11 @@ not be enabled in a provisionable image. The nRF52840 DK ``arm_compile`` scenari
 links all peer roles and the production Tester/ATT code; its ARM adapter has no working
 backchannel or verdict and never invokes a role. This is a compile check, not a bsim execution.
 Linux/POSIX builds use the actual BabbleSim backchannel and testcase framework.
+
+``tests/bluetooth/tester/attestation`` exercises the production attestation encoder with the
+fault controls enabled and unrelated one-/two-capability declarations. It checks exact encoded
+names, the 32-byte boundary, and empty/duplicate/oversized name rejection without replacing the
+encoder. ARM builds compile these assertions but do not execute them.
 
 An uncaptured mismatched first Write Request is also tested with HCI command allocation
 injected to fail without changing the native CONNECTED state. Later real Write Requests,
