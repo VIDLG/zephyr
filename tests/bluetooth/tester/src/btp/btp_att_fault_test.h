@@ -15,6 +15,8 @@
 void tester_fault_test_init(void (*uart_sink)(const uint8_t *data, size_t len));
 int tester_fault_test_command(uint8_t service, uint8_t opcode, const void *data, uint16_t len);
 uint8_t tester_fault_test_available(void);
+uint8_t tester_fault_test_tx_used(void);
+void tester_fault_test_tx_pause(bool pause);
 bool tester_fault_test_delayed(void);
 #endif
 
