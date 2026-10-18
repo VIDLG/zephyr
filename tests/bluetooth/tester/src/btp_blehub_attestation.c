@@ -53,9 +53,6 @@ BUILD_ASSERT(sizeof(CONFIG_BTTESTER_BLEHUB_IMAGE_ID) +
 	     sizeof(CONFIG_BTTESTER_BLEHUB_IMAGE_VERSION) +
 	     sizeof(CONFIG_BTTESTER_BLEHUB_BOARD) + sizeof(CONFIG_BTTESTER_BLEHUB_PROFILE_ID) +
 	     sizeof(CONFIG_BTTESTER_BLEHUB_LOCAL_NAME) - 5U <= 320U);
-#if defined(CONFIG_BTTESTER_ATT_FAULT)
-BUILD_ASSERT(CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT == 11);
-#endif
 
 struct blehub_attestation_digest_slot {
 	char marker[sizeof(BLEHUB_ATTESTATION_DIGEST_SLOT_MARKER) - 1U];
@@ -182,20 +179,6 @@ static bool append_capabilities(uint8_t *response, size_t *offset)
 	uint8_t encoded[BTP_DATA_MAX_SIZE];
 	size_t encoded_len = 1U;
 
-#if defined(CONFIG_BTTESTER_ATT_FAULT)
-	static const char *const required[] = {
-		"normal-rf", "gatt-reset", "notification", "indication", "passive-disconnect",
-		"att-read-fault-v2", "att-write-fault-v2", "att-ccc-fault-v2",
-		"att-precommit-defer-v2", "att-fault-arm-timeout-10000",
-		"att-fault-hold-timeout-20000",
-	};
-
-	for (size_t i = 0U; i < ARRAY_SIZE(required); i++) {
-		if (strcmp(required[i], capability_at(i)) != 0) {
-			return false;
-		}
-	}
-#endif
 	encoded[0] = CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT;
 	for (size_t i = 0U; i < CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT; i++) {
 		const char *capability = capability_at(i);

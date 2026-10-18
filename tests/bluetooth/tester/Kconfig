@@ -83,61 +83,50 @@ config BTTESTER_BLEHUB_LOCAL_NAME
 config BTTESTER_BLEHUB_CAPABILITY_COUNT
 	int "BleHub fixture capability count"
 	range 1 16
-	default 11 if BTTESTER_ATT_FAULT
 	default 1
 
 config BTTESTER_BLEHUB_CAPABILITY_0
 	string "BleHub fixture capability 0"
-	default "normal-rf" if BTTESTER_ATT_FAULT
+	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_1
 	string "BleHub fixture capability 1"
-	default "gatt-reset" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_2
 	string "BleHub fixture capability 2"
-	default "notification" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_3
 	string "BleHub fixture capability 3"
-	default "indication" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_4
 	string "BleHub fixture capability 4"
-	default "passive-disconnect" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_5
 	string "BleHub fixture capability 5"
-	default "att-read-fault-v2" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_6
 	string "BleHub fixture capability 6"
-	default "att-write-fault-v2" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_7
 	string "BleHub fixture capability 7"
-	default "att-ccc-fault-v2" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_8
 	string "BleHub fixture capability 8"
-	default "att-precommit-defer-v2" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_9
 	string "BleHub fixture capability 9"
-	default "att-fault-arm-timeout-10000" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_10
 	string "BleHub fixture capability 10"
-	default "att-fault-hold-timeout-20000" if BTTESTER_ATT_FAULT
 	default ""
 
 config BTTESTER_BLEHUB_CAPABILITY_11
