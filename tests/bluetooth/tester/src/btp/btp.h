@@ -44,6 +44,10 @@
 #include "btp_sdp.h"
 #include "btp_rfcomm.h"
 
+#if defined(CONFIG_BTTESTER_ATT_FAULT)
+uint8_t tester_fault_evidence_pending(void);
+#endif
+
 #define BTP_MTU 1024
 #define BTP_DATA_MAX_SIZE (BTP_MTU - sizeof(struct btp_hdr))
 

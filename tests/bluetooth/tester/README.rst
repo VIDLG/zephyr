@@ -16,6 +16,12 @@ See https://docs.zephyrproject.org/latest/guides/bluetooth/index.html for full
 documentation about how to use this test.
 
 
+Private BleHub ATT fault testing
+********************************
+
+The default-off, forward-only nonblocking v2 interface is documented in
+`att_fault.rst <att_fault.rst>`_. Its build probe is not a provisionable image.
+
 Supported Profiles and Services
 *******************************
 

@@ -1125,6 +1125,24 @@ config BT_TESTING
 	  This option enables custom Bluetooth testing interface.
 	  Shall only be used for testing purposes.
 
+config BT_TESTING_ATT_FAULT
+	bool "Nonblocking fixed-bearer ATT fault testing"
+	depends on BT_TESTING
+	depends on BT_MAX_CONN = 1
+	depends on !BT_EATT
+	default n
+	help
+	  Enable one bounded, pinned, pre-callback READ or Write Request slot.
+	  This private test interface is not suitable for production firmware.
+
+config BT_TESTING_ATT_FAULT_REGRESSION
+	bool "ATT fault regression scheduling and transport injection"
+	depends on BT_TESTING_ATT_FAULT
+	default n
+	help
+	  Enable private regression controls for delayed resolver dispatch and
+	  missing disconnect completion. Never enable in a provisionable image.
+
 config BT_CONN_DISABLE_SECURITY
 	bool "Disable security"
 	depends on BT_TESTING
