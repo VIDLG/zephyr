@@ -500,11 +500,7 @@ void tester_fault_test_init(void (*uart_sink)(const uint8_t *data, size_t len))
 	uint8_t result;
 
 	fault_test_uart_sink = uart_sink;
-	for (size_t i = 0U; i < CMD_QUEUED; i++) {
-		k_fifo_put(&avail_queue, &cmd_buf[i]);
-	}
-	/* Reserve the same RX buffer as the physical UART frontend. */
-	(void)k_fifo_get(&avail_queue, K_NO_WAIT);
+	tester_init();
 	result = tester_init_gatt();
 	__ASSERT_NO_MSG(result == BTP_STATUS_SUCCESS);
 }
@@ -660,8 +656,30 @@ struct fault_tx_frame {
 	uint8_t data[BTP_DATA_MAX_SIZE];
 };
 
-K_MSGQ_DEFINE(fault_tx_frames, sizeof(struct fault_tx_frame), 8, 4);
+/* Eight queued frames plus one owned by the UART worker. */
+K_MEM_SLAB_DEFINE_STATIC(fault_tx_pool, ROUND_UP(sizeof(struct fault_tx_frame), 4), 9, 4);
+K_MSGQ_DEFINE(fault_tx_frames, sizeof(struct fault_tx_frame *), 8, 4);
 static atomic_t fault_tx_frames_pending;
+
+#if defined(CONFIG_BT_TESTING_ATT_FAULT_REGRESSION)
+static K_SEM_DEFINE(fault_test_tx_gate, 1, 1);
+
+void tester_fault_test_tx_pause(bool pause)
+{
+	if (pause) {
+		int err = k_sem_take(&fault_test_tx_gate, K_FOREVER);
+
+		__ASSERT_NO_MSG(err == 0);
+	} else {
+		k_sem_give(&fault_test_tx_gate);
+	}
+}
+
+uint8_t tester_fault_test_tx_used(void)
+{
+	return k_mem_slab_num_used_get(&fault_tx_pool);
+}
+#endif
 
 uint8_t tester_fault_evidence_pending(void)
 {
@@ -670,16 +688,22 @@ uint8_t tester_fault_evidence_pending(void)
 
 static void fault_frame_tx(void *p1, void *p2, void *p3)
 {
-	struct fault_tx_frame frame;
+	struct fault_tx_frame *frame;
 
 	ARG_UNUSED(p1);
 	ARG_UNUSED(p2);
 	ARG_UNUSED(p3);
 	while (true) {
+#if defined(CONFIG_BT_TESTING_ATT_FAULT_REGRESSION)
+		/* Pause before dequeue to isolate queue-full allocation rollback. */
+		(void)k_sem_take(&fault_test_tx_gate, K_FOREVER);
+		k_sem_give(&fault_test_tx_gate);
+#endif
 		(void)k_msgq_get(&fault_tx_frames, &frame, K_FOREVER);
-		tester_uart_send(frame.service, frame.opcode, frame.index,
-				 frame.data, frame.length);
+		tester_uart_send(frame->service, frame->opcode, frame->index,
+				 frame->data, frame->length);
 		atomic_dec(&fault_tx_frames_pending);
+		k_mem_slab_free(&fault_tx_pool, frame);
 		bt_att_fault_evidence_drained();
 	}
 }
@@ -691,23 +715,27 @@ static void tester_send_with_index(uint8_t service, uint8_t opcode, uint8_t inde
 				   const uint8_t *data, size_t len)
 {
 #if defined(CONFIG_BTTESTER_ATT_FAULT)
-	struct fault_tx_frame frame = {
-		.service = service,
-		.opcode = opcode,
-		.index = index,
-		.length = len,
-	};
+	struct fault_tx_frame *frame;
 
-	if (len > sizeof(frame.data)) {
+	if (len > BTP_DATA_MAX_SIZE) {
 		bt_att_fault_evidence_failed();
 		return;
 	}
+	if (k_mem_slab_alloc(&fault_tx_pool, (void **)&frame, K_NO_WAIT) != 0) {
+		bt_att_fault_evidence_failed();
+		return;
+	}
+	frame->service = service;
+	frame->opcode = opcode;
+	frame->index = index;
+	frame->length = len;
 	if (len > 0U) {
-		memcpy(frame.data, data, len);
+		memcpy(frame->data, data, len);
 	}
 	atomic_inc(&fault_tx_frames_pending);
 	if (k_msgq_put(&fault_tx_frames, &frame, K_NO_WAIT) != 0) {
 		atomic_dec(&fault_tx_frames_pending);
+		k_mem_slab_free(&fault_tx_pool, frame);
 		bt_att_fault_evidence_failed();
 	}
 #else

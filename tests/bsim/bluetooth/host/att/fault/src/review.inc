@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 /* Included after the common real-peer ATT helpers in main.c. */
+#include <zephyr/irq_offload.h>
 static atomic_t system_heartbeat;
 
 static void heartbeat(struct k_work *work)
@@ -298,13 +299,28 @@ static void review_peripheral(void)
 
 struct captured_uart_frame {
 	struct btp_hdr hdr;
-	uint8_t data[16];
+	uint8_t data[BTP_DATA_MAX_SIZE];
 };
 
 static struct captured_uart_frame uart_frames[32];
 static atomic_t uart_frame_count;
 static uint16_t uart_remaining;
 extern struct k_mutex uart_mutex;
+extern struct k_msgq fault_tx_frames;
+
+static void wait_tx_state(uint8_t pending, uint8_t queued, uint8_t used)
+{
+	int64_t deadline = k_uptime_get() + 1000;
+
+	while ((tester_fault_evidence_pending() != pending ||
+		k_msgq_num_used_get(&fault_tx_frames) != queued ||
+		tester_fault_test_tx_used() != used) && k_uptime_get() < deadline) {
+		k_sleep(K_MSEC(1));
+	}
+	TEST_ASSERT(tester_fault_evidence_pending() == pending &&
+		    k_msgq_num_used_get(&fault_tx_frames) == queued &&
+		    tester_fault_test_tx_used() == used, "TX ownership did not settle");
+}
 
 static void uart_sink(const uint8_t *data, size_t len)
 {
@@ -353,18 +369,49 @@ static void wait_btp_completion(void)
 		    "Delayed command storage was not recycled exactly once");
 }
 
+static K_THREAD_STACK_DEFINE(tester_init_stack, 1024);
+static struct k_thread tester_init_thread;
+
+static void tester_init_entry(void *p1, void *p2, void *p3)
+{
+	ARG_UNUSED(p1);
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+	tester_fault_test_init(uart_sink);
+}
+
+static void check_tester_init(void)
+{
+	TEST_ASSERT(k_mutex_lock(&uart_mutex, K_FOREVER) == 0, "UART lock failed");
+	k_thread_create(&tester_init_thread, tester_init_stack,
+			K_THREAD_STACK_SIZEOF(tester_init_stack), tester_init_entry,
+			NULL, NULL, NULL, 7, 0, K_NO_WAIT);
+	TEST_ASSERT(k_thread_join(&tester_init_thread, K_SECONDS(1)) == 0,
+		    "Tester init blocked on UART or overflowed its 1 KiB stack");
+	wait_tx_state(1U, 0U, 1U);
+	TEST_ASSERT(atomic_get(&uart_frame_count) == 0, "Init waited for UART");
+	TEST_ASSERT(k_mutex_unlock(&uart_mutex) == 0, "UART unlock failed");
+	wait_atomic_value(&uart_frame_count, 1);
+	wait_tx_state(0U, 0U, 0U);
+	TEST_ASSERT(uart_frames[0].hdr.service == BTP_SERVICE_ID_CORE &&
+		    uart_frames[0].hdr.opcode == BTP_CORE_EV_IUT_READY &&
+		    uart_frames[0].hdr.index == BTP_INDEX_NONE && uart_frames[0].hdr.len == 0U,
+		    "Tester init did not emit exactly one ready frame");
+	atomic_set(&uart_frame_count, 0);
+}
+
 static void review_central_setup(void)
 {
 	static struct bt_gatt_discover_params discover;
 
 	TEST_START("ATT review regressions, central");
 	TEST_ASSERT(bk_sync_init() == 0, "Backchannel init failed");
+	TEST_ASSERT(bt_enable(NULL) == 0, "Enable failed");
 	if (review_case == REVIEW_UART) {
-		tester_fault_test_init(uart_sink);
+		check_tester_init();
 		tester_register_vendor_command_handlers(inline_handler, ARRAY_SIZE(inline_handler));
 	}
 	bt_att_fault_register(&target);
-	TEST_ASSERT(bt_enable(NULL) == 0, "Enable failed");
 	TEST_ASSERT(bt_le_scan_start(BT_LE_SCAN_PASSIVE, scan_cb) == 0, "Scan failed");
 	WAIT_FOR_FLAG(link_up);
 	discover.uuid = BT_UUID_DECLARE_16(0xfdf1);
@@ -374,6 +421,44 @@ static void review_central_setup(void)
 	discover.type = BT_GATT_DISCOVER_CHARACTERISTIC;
 	TEST_ASSERT(bt_gatt_discover(connection, &discover) == 0, "Discover failed");
 	WAIT_FOR_FLAG(discovered);
+}
+
+static void uart_event_isr(const void *param)
+{
+	TEST_ASSERT(k_is_in_isr(), "Producer did not run in interrupt context");
+	tester_event(BTP_SERVICE_ID_GATT, 0x80U, param, BTP_DATA_MAX_SIZE);
+}
+
+static void fill_uart_queue(void)
+{
+	static uint8_t payload[BTP_DATA_MAX_SIZE];
+
+	memset(payload, 0xa5, sizeof(payload));
+	irq_offload(uart_event_isr, payload);
+	/* The worker owns one frame while blocked on the real UART mutex. */
+	wait_tx_state(1U, 0U, 1U);
+	for (uint8_t i = 0U; i < 8U; i++) {
+		payload[0] = i;
+		tester_event(BTP_SERVICE_ID_GATT, 0x81U, payload, 1U);
+	}
+	memset(payload, 0x5a, sizeof(payload));
+	wait_tx_state(9U, 8U, 9U);
+}
+
+static void check_uart_batch(size_t first)
+{
+	TEST_ASSERT(uart_frames[first].hdr.opcode == 0x80U &&
+		    sys_le16_to_cpu(uart_frames[first].hdr.len) == BTP_DATA_MAX_SIZE,
+		    "Maximum-size ISR frame was lost");
+	for (size_t i = 0U; i < BTP_DATA_MAX_SIZE; i++) {
+		TEST_ASSERT(uart_frames[first].data[i] == 0xa5U, "ISR payload was not copied");
+	}
+	for (uint8_t i = 0U; i < 8U; i++) {
+		TEST_ASSERT(uart_frames[first + 1U + i].hdr.opcode == 0x81U &&
+			    sys_le16_to_cpu(uart_frames[first + 1U + i].hdr.len) == 1U &&
+			    uart_frames[first + 1U + i].data[0] == i,
+			    "Queued payload was lost, aliased or reordered");
+	}
 }
 
 static void review_uart_client(void)
@@ -419,9 +504,13 @@ static void review_uart_client(void)
 	bk_sync_wait();
 	arm(3U, 0U);
 	TEST_ASSERT(k_mutex_lock(&uart_mutex, K_FOREVER) == 0, "UART lock failed");
-	for (size_t i = 0U; i < 12U; i++) {
-		tester_event(BTP_SERVICE_ID_GATT, 0x80U, NULL, 0U);
+	fill_uart_queue();
+	for (size_t i = 0U; i < 3U; i++) {
+		tester_event(BTP_SERVICE_ID_GATT, 0x82U, NULL, 0U);
 	}
+	/* Oversized input must be rejected without reading it or acquiring a block. */
+	tester_event(BTP_SERVICE_ID_GATT, 0x83U, NULL, BTP_DATA_MAX_SIZE + 1U);
+	wait_tx_state(9U, 8U, 9U);
 	TEST_ASSERT(k_work_submit(&heartbeat_work) >= 0, "Heartbeat submit failed");
 	wait_atomic_value(&system_heartbeat, 1);
 	wait_quarantine(1U, rsp);
@@ -429,7 +518,28 @@ static void review_uart_client(void)
 	(void)status(rsp);
 	TEST_ASSERT(rsp[57] == 7U, "Overflow reset quarantine to RETIRING");
 	TEST_ASSERT(k_mutex_unlock(&uart_mutex) == 0, "UART unlock failed");
+	wait_atomic_value(&uart_frame_count, 12);
+	wait_tx_state(0U, 0U, 0U);
+	check_uart_batch(3U);
 	wait_quarantine(0U, rsp);
+	assert_no_rearm();
+	/* Every block must be reusable, without making the failed engine rearmable. */
+	TEST_ASSERT(k_mutex_lock(&uart_mutex, K_FOREVER) == 0, "UART lock failed");
+	fill_uart_queue();
+	tester_fault_test_tx_pause(true);
+	TEST_ASSERT(k_mutex_unlock(&uart_mutex) == 0, "UART unlock failed");
+	/* Let one frame drain, leaving a full queue and one free slab block. */
+	wait_tx_state(8U, 8U, 8U);
+	for (size_t i = 0U; i < 3U; i++) {
+		tester_event(BTP_SERVICE_ID_GATT, 0x82U, NULL, 0U);
+		wait_tx_state(8U, 8U, 8U);
+	}
+	tester_event(BTP_SERVICE_ID_GATT, 0x83U, NULL, BTP_DATA_MAX_SIZE + 1U);
+	wait_tx_state(8U, 8U, 8U);
+	tester_fault_test_tx_pause(false);
+	wait_atomic_value(&uart_frame_count, 21);
+	wait_tx_state(0U, 0U, 0U);
+	check_uart_batch(12U);
 	assert_no_rearm();
 	bk_sync_send();
 }

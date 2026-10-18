@@ -24,5 +24,8 @@ target_include_directories(app PRIVATE
 target_sources(app PRIVATE
   src/main.c
   "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp.c"
+  "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp_core.c"
+  "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp_gap.c"
+  "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp_blehub_attestation.c"
   "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp_gatt.c"
 )

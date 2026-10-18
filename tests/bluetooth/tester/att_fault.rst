@@ -108,7 +108,12 @@ disconnect completion, unused ARM abort/expiry followed by a real Write Command,
 ATT response storage after commit, delayed resolver dispatch past retirement, and production
 Tester write/read callbacks with the real UART mutex locked. The UART regression also checks
 inline response ownership, copied reply bytes/order, command-buffer recycling and saturation
-past the retirement deadline.
+past the retirement deadline. It initializes the production Tester on a 1 KiB stack with UART
+blocked, submits a maximum-size frame from interrupt context, and checks eight queued frames
+plus one in-flight slab block. Overflow and oversized input must not grow pending ownership;
+after drain, all nine blocks must be reusable without clearing quarantine. A test-only pause
+before dequeue also leaves one free block beside a full queue, checking allocation rollback
+on repeated queue-put failures separately from slab exhaustion.
 
 ``CONFIG_BT_TESTING_ATT_FAULT_REGRESSION`` is a separate default-off child of the host hook.
 It enables only test scheduling/transport injection and Tester transport entry points. It must
