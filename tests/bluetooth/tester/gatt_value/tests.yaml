@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+tests:
+  bluetooth.tester.gatt_value:
+    type: unit
+    tags:
+      - bluetooth
+    platform_allow:
+      - unit_testing
+    integration_platforms:
+      - unit_testing
+    extra_args:
+      - M64_MODE=ON
