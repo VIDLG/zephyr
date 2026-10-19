@@ -38,6 +38,7 @@
 
 #include "att_internal.h"
 #include "att_fault.h"
+#include "att_notify_observer.h"
 
 #include "common/bt_str.h"
 #include "conn_internal.h"
@@ -133,6 +134,9 @@ struct bt_att_tx_meta_data {
 	uint16_t attr_count;
 	uint8_t opcode;
 	enum bt_att_chan_opt chan_opt;
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+	struct bt_att_test_notify_trace notify_trace;
+#endif
 #if defined(CONFIG_BT_TESTING_ATT_FAULT)
 	bool fault_response;
 #endif
@@ -274,6 +278,10 @@ static struct bt_att_tx_meta_data tx_meta_data_storage[CONFIG_BT_ATT_TX_COUNT];
 static struct bt_att_tx_meta_data *att_get_tx_meta_data(const struct net_buf *buf);
 static void att_on_sent_cb(struct bt_att_tx_meta_data *meta);
 
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+#include "att_notify_observer.inc"
+#endif
+
 #if defined(CONFIG_BT_ATT_ERR_TO_STR)
 const char *bt_att_err_to_str(uint8_t att_err)
 {
@@ -380,6 +388,9 @@ static void att_tx_destroy_work_handler(struct k_work *work)
 	 */
 	net_buf_destroy(buf);
 
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+	att_test_notify_fanout(&meta.notify_trace, BT_ATT_TEST_NOTIFY_RELEASE, meta.err);
+#endif
 	/* ATT opcode 0 is invalid. If we get here, that means the buffer got
 	 * destroyed before it was ready to be sent. Hopefully nobody sets the
 	 * opcode and then destroys the buffer without sending it. :'(
@@ -557,7 +568,11 @@ static int chan_send(struct bt_att_chan *chan, struct net_buf *buf)
 
 	data->att_chan = chan;
 
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+	err = att_test_notify_send(&chan->chan, buf);
+#else
 	err = att_chan_send_uatt(chan, buf);
+#endif
 	if (err) {
 		if (err == -ENOBUFS) {
 			LOG_ERR("Ran out of TX buffers or contexts.");
@@ -678,6 +693,10 @@ static int process_queue(struct bt_att_chan *chan, struct k_fifo *queue)
 	if (buf) {
 		err = bt_att_chan_send(chan, buf);
 		if (err) {
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+			att_test_notify_fanout(&att_get_tx_meta_data(buf)->notify_trace,
+					       BT_ATT_TEST_NOTIFY_RETRY, err);
+#endif
 			/* Push it back if it could not be send */
 			k_queue_prepend(&queue->_queue, net_buf_take(&buf));
 			return err;
@@ -3498,6 +3517,11 @@ static void bt_att_disconnected(struct bt_l2cap_chan *chan)
 		return;
 	}
 
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+	if (notify_observer != NULL) {
+		notify_observer->disconnected();
+	}
+#endif
 	att_chan_detach(att_chan);
 
 	/* Don't reset if there are still channels to be used */
@@ -4418,9 +4442,15 @@ void bt_att_req_free(struct bt_att_req *req)
 int bt_att_send(struct bt_conn *conn, struct net_buf *buf)
 {
 	struct bt_att *att;
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+	struct bt_att_test_notify_trace trace;
+#endif
 
 	__ASSERT_NO_MSG(conn);
 	__ASSERT_NO_MSG(buf);
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+	trace = att_test_notify_pdu(buf);
+#endif
 
 	/* Disconnect processing frees the ATT context on the RX workqueue
 	 * without the host lock. Take the host lock before the lookup so that
@@ -4434,11 +4464,17 @@ int bt_att_send(struct bt_conn *conn, struct net_buf *buf)
 	if (!att) {
 		k_sched_unlock();
 		bt_dev_unlock();
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+		att_test_notify_fanout(&trace, BT_ATT_TEST_NOTIFY_REJECTED, -ENOTCONN);
+#endif
 		net_buf_unref(buf);
 		return -ENOTCONN;
 	}
 
 	k_fifo_put(&att->tx_queue, net_buf_take(&buf));
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+	att_test_notify_fanout(&trace, BT_ATT_TEST_NOTIFY_QUEUED, 0);
+#endif
 	att_send_process(att);
 
 	k_sched_unlock();

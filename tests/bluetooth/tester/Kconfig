@@ -27,6 +27,16 @@ config BTTESTER_ATT_FAULT
 	  Enable forward-only version 2 READ, response-write and managed CCC
 	  fault controls. No GATT callback waits for a host release command.
 
+config BTTESTER_NOTIFY_OBSERVATION
+	bool "Bounded normal notification observation"
+	depends on BTTESTER_ATT_FAULT
+	select BT_TESTING_ATT_NOTIFY_OBSERVER
+	default n
+	help
+	  Enable vendor query/configure/read-one commands and eight recent
+	  notification receipts. Capture remains off until explicitly configured.
+	  Declare notification-tx-observation-v1 in the image capabilities.
+
 config BTTESTER_L2CAP_DATA_POOL_COUNT
 	int "L2CAP Service data pool count"
 	depends on BT_CLASSIC
