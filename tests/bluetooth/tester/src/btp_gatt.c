@@ -2547,8 +2547,8 @@ static uint8_t get_attr_val_rp(const struct bt_gatt_attr *attr, uint16_t handle,
 		net_buf_simple_add(buf, read);
 	} while (read == to_read);
 
-	/* use userdata only for tester own attributes */
-	if (IS_ARRAY_ELEMENT(server_db, attr)) {
+	/* Only tester value attributes store struct gatt_value in user_data. */
+	if (IS_ARRAY_ELEMENT(server_db, attr) && attr->read == read_value) {
 		const struct gatt_value *value = attr->user_data;
 
 		if ((rp->att_response == BT_ATT_ERR_SUCCESS) && (value->enc_key_size > 0)) {
