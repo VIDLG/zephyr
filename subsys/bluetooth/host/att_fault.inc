@@ -913,6 +913,29 @@ static uint8_t fault_arm(uint8_t operation, const uint8_t *cmd, uint16_t len)
 	return FAULT_OK;
 }
 
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+bool bt_att_fault_identity_get(struct bt_att_fault_identity *identity)
+{
+	memset(identity, 0, sizeof(*identity));
+	if (!fault_boot_ready) {
+		return false;
+	}
+	memcpy(identity->boot, fault_boot, sizeof(identity->boot));
+	identity->database_epoch = fault_database_epoch;
+	if (fault_live != NULL && fault_live->att != NULL && fault_live->att->conn != NULL) {
+		struct bt_conn *conn = fault_live->att->conn;
+
+		identity->peer_present = true;
+		identity->notify_batching = bt_gatt_test_notify_batching(conn);
+		identity->local_id = conn->id;
+		memcpy(identity->peer, bt_conn_get_dst(conn), sizeof(identity->peer));
+		identity->connection_epoch = fault_connection_epoch;
+		identity->bearer_epoch = fault_bearer_epoch;
+	}
+	return true;
+}
+#endif
+
 static void fault_limits(struct net_buf_simple *rsp)
 {
 	uint8_t peer[7] = {0};

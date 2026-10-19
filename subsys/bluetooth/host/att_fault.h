@@ -40,6 +40,21 @@ uint32_t bt_att_fault_test_rx_count(void);
 uint32_t bt_att_fault_test_response_count(void);
 #endif
 
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+/* Copied on the existing RX owner; never initializes a nonce or changes a ticket. */
+struct bt_att_fault_identity {
+	uint8_t boot[16];
+	uint8_t peer[7];
+	uint8_t local_id;
+	bool peer_present;
+	bool notify_batching;
+	uint32_t connection_epoch;
+	uint32_t bearer_epoch;
+	uint32_t database_epoch;
+};
+bool bt_att_fault_identity_get(struct bt_att_fault_identity *identity);
+#endif
+
 /* Internal ATT integration, not available in a hook-disabled host. */
 struct bt_att_chan;
 struct bt_att;

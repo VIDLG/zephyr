@@ -17,6 +17,7 @@
 
 #include "btp/btp.h"
 #include "btp/btp_blehub_attestation.h"
+#include "btp/btp_notify_observation.h"
 #include "att_fault.h"
 
 #if defined(CONFIG_BTTESTER_BLEHUB_ATTESTATION)
@@ -178,6 +179,7 @@ static bool append_capabilities(uint8_t *response, size_t *offset)
 {
 	uint8_t encoded[BTP_DATA_MAX_SIZE];
 	size_t encoded_len = 1U;
+	bool notification_observation = false;
 
 	encoded[0] = CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT;
 	for (size_t i = 0U; i < CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT; i++) {
@@ -186,6 +188,9 @@ static bool append_capabilities(uint8_t *response, size_t *offset)
 
 		if ((length == 0U) || (length > 32U)) {
 			return false;
+		}
+		if (strcmp(capability, BTP_NOTIFY_OBSERVATION_CAPABILITY) == 0) {
+			notification_observation = true;
 		}
 
 		for (size_t previous = 0U; previous < i; previous++) {
@@ -203,6 +208,9 @@ static bool append_capabilities(uint8_t *response, size_t *offset)
 		encoded_len += length;
 	}
 
+	if (notification_observation != IS_ENABLED(CONFIG_BTTESTER_NOTIFY_OBSERVATION)) {
+		return false;
+	}
 	return append_field(response, offset, BLEHUB_TAG_CAPABILITIES, encoded,
 			    encoded_len);
 }
@@ -280,6 +288,30 @@ FAULT_CONTROL(fault_arm_read, 0x16U)
 	  .expect_len = BTP_HANDLER_LENGTH_VARIABLE, .func = name }
 #endif
 
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+#define NOTIFY_CONTROL(name, code) \
+	static uint8_t name##_owner(const void *cmd, uint16_t len, \
+				    void *rsp, uint16_t *rsp_len) \
+	{ \
+		return tester_notify_observation_command(code, cmd, len, rsp, rsp_len); \
+	} \
+	static uint8_t name(const void *cmd, uint16_t len, void *rsp, uint16_t *rsp_len) \
+	{ \
+		uint8_t result = bt_att_fault_call(name##_owner, cmd, len, rsp, rsp_len); \
+		if (result != BTP_STATUS_SUCCESS) { \
+			uint8_t *bytes = rsp; \
+			bytes[0] = BTP_NOTIFY_OBSERVATION_VERSION; \
+			bytes[1] = BTP_NO_NOT_READY; \
+			*rsp_len = 2U; \
+		} \
+		return BTP_STATUS_SUCCESS; \
+	}
+
+NOTIFY_CONTROL(notify_query, BTP_NOTIFY_OBSERVATION_QUERY)
+NOTIFY_CONTROL(notify_configure, BTP_NOTIFY_OBSERVATION_CONFIGURE)
+NOTIFY_CONTROL(notify_read, BTP_NOTIFY_OBSERVATION_READ)
+#endif
+
 static const struct btp_handler handlers[] = {
 	{
 		.opcode = BLEHUB_ATTESTATION_OPCODE,
@@ -295,6 +327,14 @@ static const struct btp_handler handlers[] = {
 	FAULT_HANDLER(0x14U, fault_abort),
 	FAULT_HANDLER(0x15U, fault_status),
 	FAULT_HANDLER(0x16U, fault_arm_read),
+#endif
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+	{ .opcode = BTP_NOTIFY_OBSERVATION_QUERY, .index = BTP_INDEX_NONE,
+	  .expect_len = BTP_HANDLER_LENGTH_VARIABLE, .func = notify_query },
+	{ .opcode = BTP_NOTIFY_OBSERVATION_CONFIGURE, .index = BTP_INDEX_NONE,
+	  .expect_len = BTP_HANDLER_LENGTH_VARIABLE, .func = notify_configure },
+	{ .opcode = BTP_NOTIFY_OBSERVATION_READ, .index = BTP_INDEX_NONE,
+	  .expect_len = BTP_HANDLER_LENGTH_VARIABLE, .func = notify_read },
 #endif
 };
 

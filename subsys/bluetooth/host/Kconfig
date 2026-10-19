@@ -1135,6 +1135,17 @@ config BT_TESTING_ATT_FAULT
 	  Enable one bounded, pinned, pre-callback READ or Write Request slot.
 	  This private test interface is not suitable for production firmware.
 
+config BT_TESTING_ATT_NOTIFY_OBSERVER
+	bool "Fixed-bearer ATT notification observation"
+	depends on BT_TESTING && BT_TESTING_ATT_FAULT
+	depends on !BT_EATT
+	default n
+	help
+	  Enable private per-PDU notification observation without changing GATT
+	  callback parameters, automatic batching, flush timing or PDU grouping.
+	  EATT is not supported.
+	  This test-only observer does not prove remote application delivery.
+
 config BT_TESTING_ATT_FAULT_REGRESSION
 	bool "ATT fault regression scheduling and transport injection"
 	depends on BT_TESTING_ATT_FAULT

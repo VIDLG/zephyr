@@ -31,6 +31,8 @@
 
 #include "btp/btp.h"
 #include "att_fault.h"
+#include "att_notify_observer.h"
+#include "btp/btp_notify_observation.h"
 
 #define LOG_MODULE_NAME bttester_gatt
 LOG_MODULE_REGISTER(LOG_MODULE_NAME, CONFIG_BTTESTER_LOG_LEVEL);
@@ -875,7 +877,7 @@ static void find_gatt_subscriber(struct bt_conn *conn, void *user_data)
 }
 
 static int get_single_subscriber(const struct bt_gatt_attr *attr, uint16_t ccc_type,
-				 struct bt_conn **conn)
+				 struct bt_conn **conn, size_t *count)
 {
 	struct gatt_subscriber subscriber = {
 		.attr = attr,
@@ -883,6 +885,7 @@ static int get_single_subscriber(const struct bt_gatt_attr *attr, uint16_t ccc_t
 	};
 
 	bt_conn_foreach(BT_CONN_TYPE_LE, find_gatt_subscriber, &subscriber);
+	*count = subscriber.count;
 	if (subscriber.count != 1U) {
 		if (subscriber.conn) {
 			bt_conn_unref(subscriber.conn);
@@ -895,12 +898,20 @@ static int get_single_subscriber(const struct bt_gatt_attr *attr, uint16_t ccc_t
 	return 0;
 }
 
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+#include "notify_observation.inc"
+#endif
+
 static uint8_t alloc_value(struct bt_gatt_attr *attr, struct set_value *data)
 {
 	struct gatt_value *value;
 	struct bt_conn *conn = NULL;
 	uint16_t required = ROUND_UP(data->len, 4);
 	uint8_t ccc_value;
+	size_t subscriber_count = 0U;
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+	uint32_t observation_cookie;
+#endif
 	int err = 0;
 	int i;
 
@@ -914,6 +925,9 @@ static uint8_t alloc_value(struct bt_gatt_attr *attr, struct set_value *data)
 		return set_cep_value(attr, data->value, data->len);
 	}
 
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+	observation_cookie = notify_observation_begin(attr, data);
+#endif
 	value = attr->user_data;
 	if (!value) {
 		LOG_ERR("GATT value has no storage: handle 0x%04x", attr->handle);
@@ -945,6 +959,9 @@ static uint8_t alloc_value(struct bt_gatt_attr *attr, struct set_value *data)
 	}
 
 	memcpy(value->data, data->value, value->len);
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+	notify_observation_updated(observation_cookie);
+#endif
 
 	/** Handle of attribute is 1 less that handle to its value */
 	i = ccc_find_by_attr(attr->handle - 1);
@@ -957,12 +974,26 @@ static uint8_t alloc_value(struct bt_gatt_attr *attr, struct set_value *data)
 
 	if (tester_test_bit(value->flags, GATT_VALUE_CCC_FLAG) && ccc_value) {
 		if (ccc_value & BT_GATT_CCC_NOTIFY) {
-			err = get_single_subscriber(attr, BT_GATT_CCC_NOTIFY, &conn);
+			err = get_single_subscriber(attr, BT_GATT_CCC_NOTIFY, &conn,
+						    &subscriber_count);
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+			notify_observation_selected(observation_cookie, attr, conn,
+						    subscriber_count, err);
+#endif
 			if (!err) {
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+				notify_observation_call(observation_cookie, false, 0);
+				bt_att_test_notify_scope(observation_cookie);
+#endif
 				err = bt_gatt_notify(conn, attr, value->data, value->len);
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+				bt_att_test_notify_scope(0U);
+				notify_observation_call(observation_cookie, true, err);
+#endif
 			}
 		} else if (ccc_value & BT_GATT_CCC_INDICATE) {
-			err = get_single_subscriber(attr, BT_GATT_CCC_INDICATE, &conn);
+			err = get_single_subscriber(attr, BT_GATT_CCC_INDICATE, &conn,
+						    &subscriber_count);
 			if (!err) {
 				indicate_params.attr = attr;
 				indicate_params.data = value->data;
@@ -982,9 +1013,18 @@ static uint8_t alloc_value(struct bt_gatt_attr *attr, struct set_value *data)
 		if (conn) {
 			bt_conn_unref(conn);
 		}
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+		notify_observation_finish(observation_cookie,
+			(ccc_value & BT_GATT_CCC_NOTIFY) == 0U &&
+			(ccc_value & BT_GATT_CCC_INDICATE) != 0U);
+#endif
 		if (err) {
 			return BTP_STATUS_FAILED;
 		}
+	} else {
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+		notify_observation_finish(observation_cookie, false);
+#endif
 	}
 
 	return BTP_STATUS_SUCCESS;
@@ -2845,11 +2885,13 @@ static const struct btp_handler handlers[] = {
 		.expect_len = BTP_HANDLER_LENGTH_VARIABLE,
 		.func = read_multiple_var,
 	},
+#if defined(CONFIG_BT_GATT_NOTIFY_MULTIPLE)
 	{
 		.opcode = BTP_GATT_NOTIFY_MULTIPLE,
 		.expect_len = BTP_HANDLER_LENGTH_VARIABLE,
 		.func = notify_mult,
 	},
+#endif
 	{
 		.opcode = BTP_GATT_GET_HANDLE_FROM_UUID,
 		.expect_len = BTP_HANDLER_LENGTH_VARIABLE,
@@ -2864,6 +2906,9 @@ static const struct btp_handler handlers[] = {
 
 uint8_t tester_init_gatt(void)
 {
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+	bt_att_test_notify_register(&tester_notify_observer);
+#endif
 #if defined(CONFIG_BTTESTER_ATT_FAULT)
 	bt_att_fault_register(&fault_target);
 #endif

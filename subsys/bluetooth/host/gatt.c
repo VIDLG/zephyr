@@ -46,6 +46,7 @@
 #endif /* CONFIG_BT_GATT_CACHING */
 
 #include "att_internal.h"
+#include "att_notify_observer.h"
 #include "conn_internal.h"
 #include "common/bt_str.h"
 #include "gatt_internal.h"
@@ -2392,6 +2393,9 @@ static void gatt_add_nfy_to_buf(struct net_buf *buf,
 	nfy->handle = sys_cpu_to_le16(handle);
 	nfy->len = sys_cpu_to_le16(params->len);
 	(void)memcpy(nfy->value, params->data, params->len);
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+	bt_att_test_notify_append(buf, handle, nfy->value, params->len, true);
+#endif
 }
 
 #if (CONFIG_BT_GATT_NOTIFY_MULTIPLE_FLUSH_MS != 0)
@@ -2443,6 +2447,18 @@ static int gatt_notify_mult(struct bt_conn *conn, uint16_t handle,
 }
 #endif /* CONFIG_BT_GATT_NOTIFY_MULTIPLE_FLUSH_MS != 0 */
 #endif /* CONFIG_BT_GATT_NOTIFY_MULTIPLE */
+
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+bool bt_gatt_test_notify_batching(struct bt_conn *conn)
+{
+#if defined(CONFIG_BT_GATT_NOTIFY_MULTIPLE) && (CONFIG_BT_GATT_NOTIFY_MULTIPLE_FLUSH_MS != 0)
+	return gatt_cf_notify_multi(conn);
+#else
+	ARG_UNUSED(conn);
+	return false;
+#endif
+}
+#endif
 
 static int gatt_notify(struct bt_conn *conn, uint16_t handle,
 		       struct bt_gatt_notify_params *params)
@@ -2505,6 +2521,9 @@ static int gatt_notify(struct bt_conn *conn, uint16_t handle,
 	memcpy(nfy->value, params->data, params->len);
 
 	bt_att_set_tx_meta_data(buf, params->func, params->user_data, BT_ATT_CHAN_OPT(params));
+#if defined(CONFIG_BT_TESTING_ATT_NOTIFY_OBSERVER)
+	bt_att_test_notify_append(buf, handle, nfy->value, params->len, false);
+#endif
 	return bt_att_send(conn, buf);
 }
 
