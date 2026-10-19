@@ -11,6 +11,11 @@ tests:
       - nrf52840dk/nrf52840
     tags: bluetooth
     harness: bluetooth
+  bluetooth.general.tester.notification_observation:
+    platform_allow:
+      - nrf52840dk/nrf52840
+    extra_args:
+      - EXTRA_CONF_FILE="att_fault.conf;notification_observation.conf"
   bluetooth.general.tester_bsim:
     sysbuild: true
     platform_allow:

@@ -10,6 +10,12 @@ This private, default-off test interface requires ``CONFIG_BTTESTER_ATT_FAULT=y`
 The old GATT read-hold commands 0x24--0x27 and semaphore implementation are not supported.
 The obsolete read-hold shim harness has been removed.
 
+The separate default-off normal-notification observer is documented in
+``notification_observation.rst``. Its vendor opcodes 0x20--0x22 and receipts do not extend a fault
+ticket's TX meaning. It preserves existing automatic batching/flush settings and requires an
+explicit new image capability; existing fault images and REJECT response hooks do not gain
+notification evidence implicitly.
+
 ``att_fault.conf`` is a compile-only probe with an explicitly zero digest, not a provisionable
 image identity or an installed-image contract. Its eleven-capability declaration is explicit
 probe configuration, not an engine requirement. A fixture build must supply its own attested

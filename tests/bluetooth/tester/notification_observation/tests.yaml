@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+common:
+  type: unit
+  tags:
+    - bluetooth
+  platform_allow:
+    - unit_testing
+  integration_platforms:
+    - unit_testing
+
+tests:
+  bluetooth.tester.notification_observation: {}
