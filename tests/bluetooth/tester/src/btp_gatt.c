@@ -321,6 +321,7 @@ static uint8_t add_service(const void *cmd, uint16_t cmd_len,
 
 struct gatt_value {
 	uint16_t len;
+	uint16_t capacity;
 	uint8_t *data;
 	uint8_t enc_key_size;
 	uint8_t flags[1];
@@ -331,6 +332,77 @@ enum {
 	GATT_VALUE_READ_AUTHOR_FLAG,
 	GATT_VALUE_WRITE_AUTHOR_FLAG,
 };
+
+/*
+ * Serializes growth of the GATT value buffers. BTP commands run on the tester
+ * command thread while attribute writes run in the Bluetooth host receive
+ * thread; both append storage from the same net_buf, so the cursor update must
+ * not interleave.
+ */
+static K_MUTEX_DEFINE(gatt_value_lock);
+
+/*
+ * Make sure the value buffer can hold at least @p need bytes.
+ *
+ * The buffer grows geometrically and never shrinks, so the length a peer may
+ * write is bounded by the storage the tester handed out (at most
+ * BT_ATT_MAX_ATTRIBUTE_LEN), not by the length of the value provisioned when
+ * the attribute was created. A characteristic whose initial value is one byte
+ * therefore still accepts a longer write instead of answering ATT 0x0D.
+ *
+ * Returns 0 on success, -EINVAL when @p need exceeds the ATT maximum and
+ * -ENOMEM when the tester's GATT storage is exhausted.
+ */
+static int value_ensure_capacity(uint16_t handle, struct gatt_value *value, uint16_t need)
+{
+	uint8_t *data;
+	uint16_t capacity;
+	size_t available;
+
+	if (need <= value->capacity) {
+		return 0;
+	}
+
+	if (need > BT_ATT_MAX_ATTRIBUTE_LEN) {
+		return -EINVAL;
+	}
+
+	if (!server_buf) {
+		return -ENOMEM;
+	}
+
+	available = net_buf_headroom(server_buf);
+
+	capacity = value->capacity ? value->capacity : 1U;
+	while (capacity < need) {
+		capacity = MIN(capacity * 2U, BT_ATT_MAX_ATTRIBUTE_LEN);
+	}
+
+	if (ROUND_UP(capacity, 4U) > available) {
+		/* Fall back to the exact requirement before giving up. */
+		capacity = need;
+	}
+
+	if (ROUND_UP(capacity, 4U) > available) {
+		LOG_ERR("GATT value buffer exhausted: handle 0x%04x need %u headroom %u",
+			handle, need, (unsigned int)available);
+		return -ENOMEM;
+	}
+
+	data = server_buf_push(capacity);
+	if (!data) {
+		return -ENOMEM;
+	}
+
+	if (value->data != NULL && value->len > 0U) {
+		memcpy(data, value->data, MIN(value->len, capacity));
+	}
+
+	value->data = data;
+	value->capacity = capacity;
+
+	return 0;
+}
 
 static ssize_t read_value(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			  void *buf, uint16_t len, uint16_t offset)
@@ -365,6 +437,7 @@ static ssize_t write_value(struct bt_conn *conn,
 			   uint16_t len, uint16_t offset, uint8_t flags)
 {
 	struct gatt_value *value = attr->user_data;
+	int err;
 
 	if (tester_test_bit(value->flags, GATT_VALUE_WRITE_AUTHOR_FLAG)) {
 		return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
@@ -384,17 +457,38 @@ static ssize_t write_value(struct bt_conn *conn,
 		return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
 	}
 
-	if (offset + len > value->len) {
+	/*
+	 * The value buffer has a capacity, not a fixed length: a central may write
+	 * any length up to the ATT attribute maximum, and the tester keeps the
+	 * longest value it has been asked to store.
+	 */
+	if ((uint32_t)offset + len > BT_ATT_MAX_ATTRIBUTE_LEN) {
 		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
 	}
 
-	memcpy(value->data + offset, buf, len);
-	value->len = len;
+	k_mutex_lock(&gatt_value_lock, K_FOREVER);
+	err = value_ensure_capacity(attr->handle, value, offset + len);
+	if (err == 0) {
+		if (len > 0U) {
+			memcpy(value->data + offset, buf, len);
+		}
+		value->len = offset + len;
+	}
+	k_mutex_unlock(&gatt_value_lock);
+
+	if (err == -EINVAL) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+	}
+	if (err) {
+		return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_RESOURCES);
+	}
 
 	/* Maximum attribute value size is 512 bytes */
-	__ASSERT_NO_MSG(value->len <= 512);
+	__ASSERT_NO_MSG(value->len <= BT_ATT_MAX_ATTRIBUTE_LEN);
 
-	attr_value_changed_ev(attr->handle, value->data, value->len);
+	if (value->len > 0U) {
+		attr_value_changed_ev(attr->handle, value->data, value->len);
+	}
 
 	return len;
 }
@@ -906,7 +1000,6 @@ static uint8_t alloc_value(struct bt_gatt_attr *attr, struct set_value *data)
 {
 	struct gatt_value *value;
 	struct bt_conn *conn = NULL;
-	uint16_t required = ROUND_UP(data->len, 4);
 	uint8_t ccc_value;
 	size_t subscriber_count = 0U;
 #if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
@@ -934,31 +1027,26 @@ static uint8_t alloc_value(struct bt_gatt_attr *attr, struct set_value *data)
 		return BTP_STATUS_FAILED;
 	}
 
-	/* Check if attribute value has been already set */
-	if (!value->len) {
-		if (!server_buf || net_buf_headroom(server_buf) < required) {
-			LOG_ERR("GATT value buffer exhausted: handle 0x%04x len %u headroom %u",
-				attr->handle, data->len,
-				server_buf ? net_buf_headroom(server_buf) : 0U);
-			return BTP_STATUS_FAILED;
-		}
-		value->data = server_buf_push(data->len);
-		if (!value->data) {
-			LOG_ERR("GATT value allocation failed: handle 0x%04x len %u",
-				attr->handle, data->len);
-			return BTP_STATUS_FAILED;
-		}
+	/*
+	 * Grow the value buffer if the host stores a longer value. The length is
+	 * allowed to change, so the peer-facing maximum stays the buffer capacity.
+	 */
+	k_mutex_lock(&gatt_value_lock, K_FOREVER);
+	err = value_ensure_capacity(attr->handle, value, data->len);
+	if (err == 0) {
 		value->len = data->len;
+		if (value->len > 0U) {
+			memcpy(value->data, data->value, value->len);
+		}
 	}
+	k_mutex_unlock(&gatt_value_lock);
 
-	/* Fail if value length doesn't match */
-	if (value->len != data->len || !value->data) {
-		LOG_ERR("GATT value mismatch: handle 0x%04x stored %u requested %u",
-			attr->handle, value->len, data->len);
+	if (err) {
+		LOG_ERR("GATT value set failed: handle 0x%04x len %u err %d",
+			attr->handle, data->len, err);
 		return BTP_STATUS_FAILED;
 	}
 
-	memcpy(value->data, data->value, value->len);
 #if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
 	notify_observation_updated(observation_cookie);
 #endif
