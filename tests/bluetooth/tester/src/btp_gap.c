@@ -55,6 +55,54 @@ static atomic_t current_settings;
 struct bt_conn_auth_cb cb;
 static uint8_t oob_legacy_tk[16] = { 0 };
 
+/*
+ * Advertising lifecycle (BleHub fixture control).
+ *
+ * BTP models advertising as a one-shot command: `start advertising` starts one window, a
+ * connection clears the ADVERTISING setting, and `stop advertising` stops it. That is the
+ * right default for a conformance DUT and stays the default here (`one-shot`).
+ *
+ * A peripheral under a Central-side test is a different thing: a real beacon advertises
+ * again when a link ends, and a test that wants a second connection must not have to race a
+ * host-side re-advertisement. So the *policy* is declarable per session (vendor opcode
+ * 0x20):
+ *
+ *   armed   - the host's declared intent, set by `start advertising`, cleared by `stop
+ *             advertising`; a connection never changes it.
+ *   policy  - `one-shot` (default) or `persistent` (resume the same advertisement when a
+ *             link ends while armed).
+ *
+ * Resuming reuses the exact advertisement the host last asked for, so the last accepted
+ * legacy parameters and payload are retained (the BTP command buffer they point into is
+ * reused). Extended advertising keeps its data in the advertising instance and is rebuilt
+ * from the same retained inputs.
+ */
+#define GAP_ADV_POLICY_ONE_SHOT   0U
+#define GAP_ADV_POLICY_PERSISTENT 1U
+/* Legacy advertising and scan response data are each limited to 31 bytes. */
+#define GAP_ADV_LEGACY_DATA_MAX   31U
+#define GAP_ADV_DATA_ITEMS_MAX    10U
+
+static uint8_t gap_adv_policy = GAP_ADV_POLICY_ONE_SHOT;
+static bool gap_adv_armed;
+static uint16_t gap_adv_restarts;
+static uint16_t gap_adv_restart_failures;
+static int8_t gap_adv_last_resume_error;
+
+static struct bt_le_adv_param gap_adv_param_cache;
+static struct bt_data gap_adv_ad_cache[GAP_ADV_DATA_ITEMS_MAX];
+static struct bt_data gap_adv_sd_cache[GAP_ADV_DATA_ITEMS_MAX];
+static uint8_t gap_adv_ad_data[GAP_ADV_LEGACY_DATA_MAX];
+static uint8_t gap_adv_sd_data[GAP_ADV_LEGACY_DATA_MAX];
+static uint8_t gap_adv_ad_len;
+static uint8_t gap_adv_sd_len;
+static uint8_t gap_adv_own_addr_type;
+static bool gap_adv_ext_cache;
+static struct k_work_delayable gap_adv_resume_work;
+
+static int gap_adv_resume(void);
+static void gap_adv_resume_handler(struct k_work *work);
+
 static bool filter_list_in_use;
 
 static struct bt_le_oob oob_sc_local = { 0 };
@@ -96,6 +144,8 @@ static void btp_gap_connected(struct bt_conn *conn, uint8_t err)
 	if (info.role == BT_CONN_ROLE_PERIPHERAL) {
 		struct btp_gap_new_settings_ev sev;
 
+		/* The controller stops advertising on a link; the host's declared intent (armed)
+		 * is deliberately left alone so a persistent policy can resume it later. */
 		atomic_clear_bit(&current_settings, BTP_GAP_SETTINGS_ADVERTISING);
 		sev.current_settings = sys_cpu_to_le32(current_settings);
 		tester_event(BTP_SERVICE_ID_GAP, BTP_GAP_EV_NEW_SETTINGS, &sev, sizeof(sev));
@@ -117,6 +167,14 @@ static void btp_gap_disconnected(struct bt_conn *conn, uint8_t reason)
 	}
 
 	LOG_DBG("%s: 0x%02x", bt_conn_dst_str(conn), reason);
+
+	/* A connectable start cannot run inside this callback: the connection object is
+	 * released only after it returns, so `start advertising` fails with -ENOMEM while the
+	 * only slot is still held (measured: -12 with CONFIG_BT_MAX_CONN=1). Resume from the
+	 * system workqueue instead, which also lets the disconnect event reach the host first. */
+	if (gap_adv_policy == GAP_ADV_POLICY_PERSISTENT && gap_adv_armed) {
+		(void)k_work_reschedule(&gap_adv_resume_work, K_MSEC(10));
+	}
 
 	tester_event(BTP_SERVICE_ID_GAP, BTP_GAP_EV_DEVICE_DISCONNECTED, &ev, sizeof(ev));
 }
@@ -602,6 +660,34 @@ int tester_gap_stop_ext_adv(struct bt_le_ext_adv *ext_adv)
 	return 0;
 }
 
+int tester_gap_set_advertising_policy(uint8_t policy)
+{
+	if ((policy != GAP_ADV_POLICY_ONE_SHOT) && (policy != GAP_ADV_POLICY_PERSISTENT)) {
+		return -EINVAL;
+	}
+
+	/* The policy only decides what happens on the next disconnect; it never changes the
+	 * current advertising state, so applying it is always idempotent. */
+	gap_adv_policy = policy;
+
+	return 0;
+}
+
+void tester_gap_advertising_state(struct tester_gap_advertising_state *state)
+{
+	if (state == NULL) {
+		return;
+	}
+
+	state->policy = gap_adv_policy;
+	state->armed = gap_adv_armed ? 1U : 0U;
+	state->advertising =
+		atomic_test_bit(&current_settings, BTP_GAP_SETTINGS_ADVERTISING) ? 1U : 0U;
+	state->restarts = gap_adv_restarts;
+	state->restart_failures = gap_adv_restart_failures;
+	state->last_resume_error = gap_adv_last_resume_error;
+}
+
 static uint8_t set_discoverable(const void *cmd, uint16_t cmd_len,
 			       void *rsp, uint16_t *rsp_len)
 {
@@ -815,6 +901,133 @@ int tester_gap_create_adv_instance(struct bt_le_adv_param *param,
 
 static struct bt_le_ext_adv *gap_ext_adv;
 
+/* Copy advertising data out of the (reused) BTP command buffer so a later resume can
+ * advertise the same payload. Legacy data is limited to 31 bytes per set. */
+static bool gap_adv_cache_data(struct bt_data *items, uint8_t *bytes, uint8_t *total,
+			       const struct bt_data *source, uint8_t count)
+{
+	size_t used = 0U;
+
+	if (count > GAP_ADV_DATA_ITEMS_MAX) {
+		return false;
+	}
+
+	for (uint8_t i = 0U; i < count; i++) {
+		size_t length = source[i].data_len;
+
+		if (length > (GAP_ADV_LEGACY_DATA_MAX - used)) {
+			return false;
+		}
+
+		if (length > 0U) {
+			memcpy(&bytes[used], source[i].data, length);
+		}
+
+		items[i].type = source[i].type;
+		items[i].data_len = (uint8_t)length;
+		items[i].data = &bytes[used];
+		used += length;
+	}
+
+	*total = (uint8_t)used;
+
+	return true;
+}
+
+static bool gap_adv_cache(const struct bt_le_adv_param *param, uint8_t own_addr_type,
+			  const struct bt_data *ad, uint8_t ad_len,
+			  const struct bt_data *sd, uint8_t sd_len, bool extended)
+{
+	uint8_t ad_bytes = 0U;
+	uint8_t sd_bytes = 0U;
+
+	if (!gap_adv_cache_data(gap_adv_ad_cache, gap_adv_ad_data, &ad_bytes, ad, ad_len) ||
+	    !gap_adv_cache_data(gap_adv_sd_cache, gap_adv_sd_data, &sd_bytes, sd, sd_len)) {
+		gap_adv_ad_len = 0U;
+		gap_adv_sd_len = 0U;
+		gap_adv_ext_cache = false;
+
+		return false;
+	}
+
+	gap_adv_param_cache = *param;
+	gap_adv_own_addr_type = own_addr_type;
+	gap_adv_ad_len = ad_len;
+	gap_adv_sd_len = sd_len;
+	gap_adv_ext_cache = extended;
+
+	return true;
+}
+
+/* Re-run the last accepted advertising request. Called from the disconnect callback, so a
+ * persistent policy costs one advertising start and no host round trip. */
+static int gap_adv_resume(void)
+{
+	struct bt_le_adv_param param;
+	int err;
+
+	if (gap_adv_ad_len == 0U) {
+		return -EINVAL;
+	}
+
+	param = gap_adv_param_cache;
+
+	/* A resume runs in the disconnect callback, where the controller may still report the
+	 * advertising set as active; clearing it first turns that into a fresh start instead of
+	 * -EALREADY. Errors from the stop are expected when nothing is advertising. */
+	if (gap_adv_ext_cache) {
+		(void)bt_le_ext_adv_stop(gap_ext_adv);
+	} else {
+		(void)bt_le_adv_stop();
+	}
+
+	if (gap_adv_ext_cache) {
+		err = tester_gap_create_adv_instance(&param, gap_adv_own_addr_type,
+						     gap_adv_ad_cache, gap_adv_ad_len,
+						     gap_adv_sd_len ? gap_adv_sd_cache : NULL,
+						     gap_adv_sd_len, NULL, &gap_ext_adv);
+		if (err != 0) {
+			return err;
+		}
+
+		return bt_le_ext_adv_start(gap_ext_adv, BT_LE_EXT_ADV_START_DEFAULT);
+	}
+
+	return bt_le_adv_start(&param, gap_adv_ad_cache, gap_adv_ad_len,
+			       gap_adv_sd_len ? gap_adv_sd_cache : NULL, gap_adv_sd_len);
+}
+
+static void gap_adv_resume_handler(struct k_work *work)
+{
+	struct btp_gap_new_settings_ev sev;
+	int err;
+
+	ARG_UNUSED(work);
+
+	if ((gap_adv_policy != GAP_ADV_POLICY_PERSISTENT) || !gap_adv_armed) {
+		return;
+	}
+
+	err = gap_adv_resume();
+	if (err == 0) {
+		atomic_set_bit(&current_settings, BTP_GAP_SETTINGS_ADVERTISING);
+		gap_adv_last_resume_error = 0;
+		if (gap_adv_restarts < UINT16_MAX) {
+			gap_adv_restarts++;
+		}
+	} else {
+		atomic_clear_bit(&current_settings, BTP_GAP_SETTINGS_ADVERTISING);
+		gap_adv_last_resume_error = (int8_t)MAX(err, INT8_MIN);
+		if (gap_adv_restart_failures < UINT16_MAX) {
+			gap_adv_restart_failures++;
+		}
+		LOG_WRN("Failed to resume advertising: %d", err);
+	}
+
+	sev.current_settings = sys_cpu_to_le32(current_settings);
+	tester_event(BTP_SERVICE_ID_GAP, BTP_GAP_EV_NEW_SETTINGS, &sev, sizeof(sev));
+}
+
 static uint8_t start_advertising(const void *cmd, uint16_t cmd_len,
 				 void *rsp, uint16_t *rsp_len)
 {
@@ -868,6 +1081,19 @@ static uint8_t start_advertising(const void *cmd, uint16_t cmd_len,
 		i += sd[sd_len].data_len;
 	}
 
+	/* Re-declaring advertising replaces the current advertisement instead of failing with
+	 * -EALREADY: a host that states intent twice (or a persistent policy that re-arms
+	 * after a link) must not have to sequence a stop first. */
+	if (atomic_test_bit(&current_settings, BTP_GAP_SETTINGS_ADVERTISING)) {
+		if (IS_ENABLED(CONFIG_BT_EXT_ADV) &&
+		    atomic_test_bit(&current_settings, BTP_GAP_SETTINGS_EXTENDED_ADVERTISING)) {
+			(void)tester_gap_stop_ext_adv(gap_ext_adv);
+		} else {
+			(void)bt_le_adv_stop();
+			atomic_clear_bit(&current_settings, BTP_GAP_SETTINGS_ADVERTISING);
+		}
+	}
+
 	err = tester_gap_create_adv_instance(&param, own_addr_type, ad, adv_len, sd,
 					     sd_len, NULL, &gap_ext_adv);
 	if (err != 0) {
@@ -889,6 +1115,13 @@ static uint8_t start_advertising(const void *cmd, uint16_t cmd_len,
 	}
 
 	atomic_set_bit(&current_settings, BTP_GAP_SETTINGS_ADVERTISING);
+	gap_adv_armed = true;
+	if (!gap_adv_cache(&param, own_addr_type, ad, adv_len, sd, sd_len,
+			   IS_ENABLED(CONFIG_BT_EXT_ADV) &&
+				   atomic_test_bit(&current_settings,
+						   BTP_GAP_SETTINGS_EXTENDED_ADVERTISING))) {
+		LOG_WRN("Failed to retain advertising request for resume");
+	}
 	rp->current_settings = sys_cpu_to_le32(current_settings);
 
 	*rsp_len = sizeof(*rp);
@@ -961,6 +1194,11 @@ static uint8_t stop_advertising(const void *cmd, uint16_t cmd_len,
 {
 	struct btp_gap_stop_advertising_rp *rp = rsp;
 	int err;
+
+	/* Withdrawal is a declaration, not just a hardware state: it must also stop a
+	 * persistent policy from resuming after the next disconnect. */
+	gap_adv_armed = false;
+	(void)k_work_cancel_delayable(&gap_adv_resume_work);
 
 	if (IS_ENABLED(CONFIG_BT_EXT_ADV) &&
 	    atomic_test_bit(&current_settings, BTP_GAP_SETTINGS_EXTENDED_ADVERTISING)) {
@@ -3317,6 +3555,18 @@ uint8_t tester_init_gap(void)
 	if (IS_ENABLED(CONFIG_BT_PRIVACY)) {
 		atomic_set_bit(&current_settings, BTP_GAP_SETTINGS_PRIVACY);
 	}
+
+	/* A (re)initialised service starts from the conformance default: one-shot advertising,
+	 * nothing armed, no retained request and no resume history. */
+	gap_adv_policy = GAP_ADV_POLICY_ONE_SHOT;
+	gap_adv_armed = false;
+	gap_adv_ad_len = 0U;
+	gap_adv_sd_len = 0U;
+	gap_adv_ext_cache = false;
+	gap_adv_restarts = 0U;
+	gap_adv_restart_failures = 0U;
+	gap_adv_last_resume_error = 0;
+	k_work_init_delayable(&gap_adv_resume_work, gap_adv_resume_handler);
 
 	bt_conn_cb_register(&conn_callbacks);
 	bt_conn_auth_info_cb_register(&auth_info_cb);

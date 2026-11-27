@@ -40,6 +40,19 @@
 #define BLEHUB_TAG_LOCAL_NAME 7U
 #define BLEHUB_TAG_CAPABILITIES 8U
 
+/* Advertising policy (vendor opcode 0x20).
+ *
+ * `one-shot` is the BTP default: one advertising window per `start advertising` command.
+ * `persistent` keeps the declared advertisement alive across links, so a Central-side test
+ * can connect, disconnect and connect again without a host round trip. The chosen policy
+ * and the resume counters are returned in the same response, so the host records what the
+ * image actually did rather than what it asked for. */
+#define BLEHUB_ADVERTISING_POLICY_OPCODE 0x20U
+#define BLEHUB_ADVERTISING_POLICY_VERSION 1U
+#define BLEHUB_ADVERTISING_POLICY_ONE_SHOT 0U
+#define BLEHUB_ADVERTISING_POLICY_PERSISTENT 1U
+#define BLEHUB_ADVERTISING_POLICY_RESPONSE_LEN 9U
+
 BUILD_ASSERT(sizeof(CONFIG_BTTESTER_BLEHUB_IMAGE_SHA256) ==
 		     BLEHUB_ATTESTATION_SHA256_TEXT_LENGTH + 1U,
 		     "BleHub image SHA-256 must be 64 characters");
@@ -312,12 +325,49 @@ NOTIFY_CONTROL(notify_configure, BTP_NOTIFY_OBSERVATION_CONFIGURE)
 NOTIFY_CONTROL(notify_read, BTP_NOTIFY_OBSERVATION_READ)
 #endif
 
+static uint8_t set_advertising_policy(const void *cmd, uint16_t cmd_len,
+				      void *rsp, uint16_t *rsp_len)
+{
+	const uint8_t *request = cmd;
+	uint8_t *response = rsp;
+	struct tester_gap_advertising_state state;
+
+	if ((cmd_len != 1U) ||
+	    ((request[0] != BLEHUB_ADVERTISING_POLICY_ONE_SHOT) &&
+	     (request[0] != BLEHUB_ADVERTISING_POLICY_PERSISTENT))) {
+		return BTP_STATUS_FAILED;
+	}
+
+	if (tester_gap_set_advertising_policy(request[0]) != 0) {
+		return BTP_STATUS_FAILED;
+	}
+
+	tester_gap_advertising_state(&state);
+
+	response[0] = BLEHUB_ADVERTISING_POLICY_VERSION;
+	response[1] = state.policy;
+	response[2] = state.armed;
+	response[3] = state.advertising;
+	sys_put_le16(state.restarts, &response[4]);
+	sys_put_le16(state.restart_failures, &response[6]);
+	response[8] = (uint8_t)state.last_resume_error;
+	*rsp_len = BLEHUB_ADVERTISING_POLICY_RESPONSE_LEN;
+
+	return BTP_STATUS_SUCCESS;
+}
+
 static const struct btp_handler handlers[] = {
 	{
 		.opcode = BLEHUB_ATTESTATION_OPCODE,
 		.index = BTP_INDEX_NONE,
 		.expect_len = 0,
 		.func = read_image_attestation,
+	},
+	{
+		.opcode = BLEHUB_ADVERTISING_POLICY_OPCODE,
+		.index = BTP_INDEX_NONE,
+		.expect_len = 1,
+		.func = set_advertising_policy,
 	},
 #if defined(CONFIG_BTTESTER_ATT_FAULT)
 	FAULT_HANDLER(0x10U, fault_limits),

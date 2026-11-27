@@ -652,7 +652,19 @@ struct bt_le_per_adv_param;
 struct bt_le_per_adv_sync_param;
 struct bt_le_adv_param;
 struct bt_data;
+/* Advertising policy selected by the fixture session; see btp_gap.c. */
+struct tester_gap_advertising_state {
+	uint8_t policy;
+	uint8_t armed;
+	uint8_t advertising;
+	uint16_t restarts;
+	uint16_t restart_failures;
+	int8_t last_resume_error;
+};
+
 struct bt_le_ext_adv *tester_gap_ext_adv_get(uint8_t ext_adv_idx);
+int tester_gap_set_advertising_policy(uint8_t policy);
+void tester_gap_advertising_state(struct tester_gap_advertising_state *state);
 struct bt_le_per_adv_sync *tester_gap_padv_get(void);
 int tester_gap_clear_adv_instance(struct bt_le_ext_adv *ext_adv);
 int tester_gap_create_adv_instance(struct bt_le_adv_param *param, uint8_t own_addr_type,
