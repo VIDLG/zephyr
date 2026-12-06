@@ -2501,6 +2501,7 @@ static uint8_t reset_server(const void *cmd, uint16_t cmd_len, void *rsp,
 	net_buf_reserve(server_buf, SERVER_BUF_SIZE);
 	memset(server_svcs, 0, sizeof(server_svcs));
 	memset(server_db, 0, sizeof(server_db));
+	memset(ccc_values, 0, sizeof(ccc_values));
 	attr_count = 0U;
 	svc_attr_count = 0U;
 	svc_count = 0U;
