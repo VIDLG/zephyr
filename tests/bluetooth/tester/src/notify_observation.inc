@@ -406,6 +406,20 @@ static const struct bt_att_test_notify_observer tester_notify_observer = {
 	.disconnected = notify_observation_disconnected,
 };
 
+static bool notify_command_valid(uint8_t opcode, uint16_t len)
+{
+	switch (opcode) {
+	case BTP_NOTIFY_OBSERVATION_QUERY:
+		return len == 1U;
+	case BTP_NOTIFY_OBSERVATION_CONFIGURE:
+		return len == sizeof(struct btp_notify_observation_configure_cmd);
+	case BTP_NOTIFY_OBSERVATION_READ:
+		return len == sizeof(struct btp_notify_observation_read_cmd);
+	default:
+		return false;
+	}
+}
+
 uint8_t tester_notify_observation_command(uint8_t opcode, const void *command, uint16_t len,
 					 void *response, uint16_t *rsp_len)
 {
@@ -422,12 +436,7 @@ uint8_t tester_notify_observation_command(uint8_t opcode, const void *command, u
 	key = k_spin_lock(&notify_capture.lock);
 	if (len == 0U || cmd[0] != BTP_NOTIFY_OBSERVATION_VERSION) {
 		result = BTP_NO_VERSION;
-	} else if ((opcode == BTP_NOTIFY_OBSERVATION_QUERY && len != 1U) ||
-		   (opcode == BTP_NOTIFY_OBSERVATION_CONFIGURE &&
-				    len != sizeof(struct btp_notify_observation_configure_cmd)) ||
-		   (opcode == BTP_NOTIFY_OBSERVATION_READ &&
-				    len != sizeof(struct btp_notify_observation_read_cmd)) ||
-		   opcode < BTP_NOTIFY_OBSERVATION_QUERY || opcode > BTP_NOTIFY_OBSERVATION_READ) {
+	} else if (!notify_command_valid(opcode, len)) {
 		result = BTP_NO_INVALID;
 	} else if (!ready) {
 		result = BTP_NO_NOT_READY;

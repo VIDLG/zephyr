@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors */
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <errno.h>
 #include <string.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/ztest.h>
@@ -10,13 +11,35 @@
 
 static const struct btp_handler *attestation;
 
+/* The shared vendor table references GAP even in the standalone encoder build. */
+int tester_gap_set_advertising_policy(uint8_t policy)
+{
+	ARG_UNUSED(policy);
+	zassert_unreachable("Reading identity must not change advertising policy");
+	return -ENOTSUP;
+}
+
+void tester_gap_advertising_state(struct tester_gap_advertising_state *state)
+{
+	ARG_UNUSED(state);
+	zassert_unreachable("Reading identity must not query GAP");
+}
+
 void tester_register_vendor_command_handlers(const struct btp_handler *handlers, size_t num)
 {
+	bool policy_registered = false;
+
 	for (size_t i = 0U; i < num; i++) {
 		if (handlers[i].opcode == 0x01U) {
 			attestation = &handlers[i];
+		} else if (handlers[i].opcode == 0x20U) {
+			zassert_equal(handlers[i].index, BTP_INDEX_NONE);
+			zassert_equal(handlers[i].expect_len, 1);
+			policy_registered = true;
 		}
+		zassert_true(handlers[i].opcode < 0x21U || handlers[i].opcode > 0x23U);
 	}
+	zassert_true(policy_registered);
 }
 
 ZTEST(attestation_encoder, test_capabilities)

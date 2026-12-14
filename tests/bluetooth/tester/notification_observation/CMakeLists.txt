@@ -7,6 +7,7 @@ project(tester_notification_observation)
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/run.py"
+  "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp.c"
   "${ZEPHYR_BASE}/subsys/bluetooth/host/att.c"
   "${ZEPHYR_BASE}/subsys/bluetooth/host/gatt.c"
   "${ZEPHYR_BASE}/subsys/bluetooth/host/att_fault.inc"

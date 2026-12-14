@@ -11,8 +11,9 @@ The old GATT read-hold commands 0x24--0x27 and semaphore implementation are not 
 The obsolete read-hold shim harness has been removed.
 
 The separate default-off normal-notification observer is documented in
-``notification_observation.rst``. Its vendor opcodes 0x20--0x22 and receipts do not extend a fault
-ticket's TX meaning. It preserves existing automatic batching/flush settings and requires an
+``notification_observation.rst``. Its vendor commands use 0x21 (CONFIGURE), 0x22 (READ) and
+0x23 (QUERY). Opcode 0x20 selects the advertising policy. Observer receipts do not extend a fault
+ticket's TX meaning. The observer preserves automatic batching/flush settings and requires an
 explicit new image capability; existing fault images and REJECT response hooks do not gain
 notification evidence implicitly.
 

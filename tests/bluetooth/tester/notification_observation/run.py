@@ -22,6 +22,15 @@ def extract(source: str, start: str, end: str = "\n}") -> str:
 def extract_helpers(build: Path) -> None:
     """Compile real private types, queue/send functions and fault identity/status readers."""
     root = Path(__file__).resolve().parents[4]
+    btp = (root / "tests/bluetooth/tester/src/btp.c").read_text(encoding="utf-8")
+    registry = [
+        extract(btp, "static struct {\n\tconst struct btp_handler *handlers;", "\n} vendor_handler;"),
+        extract(btp, "void tester_register_vendor_command_handlers("),
+        extract(btp, "static const struct btp_handler *find_handler("),
+        extract(btp, "static const struct btp_handler *find_btp_handler("),
+        extract(btp, "uint16_t tester_supported_commands("),
+    ]
+    (build / "production_btp.inc").write_text("\n\n".join(registry) + "\n", encoding="utf-8")
     att = (root / "subsys/bluetooth/host/att.c").read_text(encoding="utf-8")
     gatt = (root / "subsys/bluetooth/host/gatt.c").read_text(encoding="utf-8")
     fault = (root / "subsys/bluetooth/host/att_fault.inc").read_text(encoding="utf-8")
@@ -36,7 +45,10 @@ def extract_helpers(build: Path) -> None:
     ]
     (build / "production_types.h").write_text("\n\n".join(types) + "\n", encoding="utf-8")
     functions = [
+        extract(att, "static struct bt_l2cap_chan *att_chan_get_l2cap("),
+        extract(att, "static uint16_t att_chan_get_tx_cid("),
         extract(att, "static bool bt_att_is_enhanced("),
+        extract(att, "static bool att_chan_can_carry("),
         extract(att, "static att_type_t att_op_get_type(uint8_t op)\n{"),
         extract(att, "static bool att_chan_matches_chan_opt("),
         extract(att, "static int chan_send("),
@@ -55,6 +67,7 @@ def extract_helpers(build: Path) -> None:
     functions = [
         extract(gatt, "struct gatt_chrc {", "\n} __packed;"),
         extract(gatt, "ssize_t bt_gatt_attr_read("),
+        extract(gatt, "static bool gatt_conn_is_peer("),
         extract(gatt, "static struct bt_gatt_ccc_cfg *find_ccc_cfg("),
         extract(gatt, "ssize_t bt_gatt_attr_read_ccc("),
         extract(gatt, "bool bt_gatt_is_subscribed("),
@@ -135,6 +148,7 @@ def main() -> int:
         "tests/bluetooth/tester/notification_observation/main.c",
         "tests/bluetooth/tester/notification_observation/run.py",
         "tests/bluetooth/tester/notification_observation/prj.conf",
+        "tests/bluetooth/tester/src/btp.c",
         "tests/bluetooth/tester/src/btp_gatt.c",
         "tests/bluetooth/tester/src/btp_blehub_attestation.c",
         "tests/bluetooth/tester/src/notify_observation.inc",

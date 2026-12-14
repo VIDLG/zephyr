@@ -12,6 +12,8 @@
 #include "smp.h"
 #include "l2cap_internal.h"
 #include "att_notify_observer.h"
+#include "btp/btp.h"
+#include "production_btp.inc"
 
 static unsigned int failures;
 static unsigned int checks;
@@ -48,6 +50,42 @@ static k_tid_t test_thread(void)
 #define k_spin_unlock test_unlock
 #define k_uptime_get test_uptime
 #define k_current_get test_thread
+
+/* The single-threaded harness checks balanced recursive locks without kernel sections. */
+static struct k_mutex dev_lock;
+static unsigned int sched_lock_depth;
+
+void k_sched_lock(void)
+{
+	sched_lock_depth++;
+}
+
+void k_sched_unlock(void)
+{
+	CHECK(sched_lock_depth > 0U);
+	sched_lock_depth--;
+}
+
+static int test_mutex_lock(struct k_mutex *mutex, k_timeout_t timeout)
+{
+	ARG_UNUSED(timeout);
+	mutex->lock_count++;
+	return 0;
+}
+
+static int test_mutex_unlock(struct k_mutex *mutex)
+{
+	CHECK(mutex->lock_count > 0U);
+	mutex->lock_count--;
+	return 0;
+}
+
+#undef K_MUTEX_DEFINE
+#define K_MUTEX_DEFINE(name) struct k_mutex name
+#define k_mutex_lock test_mutex_lock
+#define k_mutex_unlock test_mutex_unlock
+#define bt_dev_lock() k_mutex_lock(&dev_lock, K_FOREVER)
+#define bt_dev_unlock() k_mutex_unlock(&dev_lock)
 #undef NET_BUF_POOL_DEFINE
 #define NET_BUF_POOL_DEFINE(name, ...) static struct net_buf_pool name
 #include "../src/btp_gatt.c"
@@ -246,6 +284,12 @@ int bt_gatt_notify_cb(struct bt_conn *conn, struct bt_gatt_notify_params *params
 	observed_gatt_callbacks += params->func != NULL;
 	return gatt_notify(conn, params->attr->handle + (wrong_pdu_handle ? 1U : 0U), params);
 }
+uint16_t bt_att_get_mtu(struct bt_conn *conn)
+{
+	CHECK(conn == &central);
+	return sizeof(packets[0].data);
+}
+
 struct net_buf *bt_att_create_pdu(struct bt_conn *conn, uint8_t op, size_t len)
 {
 	struct packet *p;
@@ -300,12 +344,25 @@ int bt_l2cap_send_pdu(struct bt_l2cap_le_chan *chan, struct net_buf *buf,
 	return 0;
 }
 
-static const struct btp_handler *vendor;
-static size_t vendor_count;
-void tester_register_vendor_command_handlers(const struct btp_handler *h, size_t n)
+static uint8_t advertising_policy;
+static unsigned int policy_writes;
+
+int tester_gap_set_advertising_policy(uint8_t policy)
 {
-	vendor = h;
-	vendor_count = n;
+	advertising_policy = policy;
+	policy_writes++;
+	return 0;
+}
+
+void tester_gap_advertising_state(struct tester_gap_advertising_state *state)
+{
+	*state = (struct tester_gap_advertising_state){
+		.policy = advertising_policy,
+		.armed = 1U,
+		.restarts = 0x1234U,
+		.restart_failures = 0x5678U,
+		.last_resume_error = -5,
+	};
 }
 static bool handoff_failed;
 uint8_t bt_att_fault_call(bt_att_fault_control_t control, const void *cmd, uint16_t len,
@@ -332,24 +389,52 @@ uint8_t bt_att_fault_command(uint8_t opcode, const void *cmd, uint16_t len,
 static uint8_t response[BTP_DATA_MAX_SIZE + 1U];
 static uint16_t response_len;
 static uint8_t owner[16] = {0x51};
-static uint8_t wire(uint8_t opcode, const void *cmd, uint16_t len)
+static void check_vendor_commands(void)
 {
-	memset(response, 0xa5, sizeof(response));
-	response_len = 0U;
-	for (size_t i = 0U; i < vendor_count; i++) {
-		if (vendor[i].opcode == opcode) {
-			CHECK(vendor[i].func(cmd, len, response, &response_len) ==
-			      BTP_STATUS_SUCCESS);
-			CHECK(response[BTP_DATA_MAX_SIZE] == 0xa5);
-			CHECK(response_len <= BTP_DATA_MAX_SIZE && response[0] == 1U);
-			if (response[1] != BTP_NO_OK) {
-				CHECK(response_len == 2U);
-			}
-			return response[1];
+	/* 0x01, 0x10..0x16, 0x20..0x23. A bitmap alone cannot detect duplicate opcodes. */
+	const uint8_t expected[] = {0x02U, 0x00U, 0x7fU, 0x00U, 0x0fU};
+	uint8_t supported[UINT8_MAX / 8U + 1U] = {0};
+
+	CHECK(BTP_SERVICE_ID_BLEHUB == 0xffU && BTP_INDEX_NONE == 0xffU);
+	CHECK(tester_supported_commands(BTP_SERVICE_ID_BLEHUB, supported) == sizeof(expected));
+	CHECK(memcmp(supported, expected, sizeof(expected)) == 0);
+	for (size_t i = 0U; i < vendor_handler.num; i++) {
+		const struct btp_handler *h = &vendor_handler.handlers[i];
+
+		CHECK(find_btp_handler(BTP_SERVICE_ID_BLEHUB, h->opcode) == h);
+		CHECK(h->index == BTP_INDEX_NONE);
+		if (h->opcode == 0x01U) {
+			CHECK(h->expect_len == 0);
+		} else if (h->opcode == 0x20U) {
+			CHECK(h->expect_len == 1);
+		} else if (h->opcode >= 0x21U) {
+			CHECK(h->expect_len == BTP_HANDLER_LENGTH_VARIABLE);
 		}
 	}
-	CHECK(false);
-	return 0xff;
+}
+
+static void vendor_command(uint8_t opcode, const void *cmd, uint16_t len)
+{
+	const struct btp_handler *h = find_btp_handler(BTP_SERVICE_ID_BLEHUB, opcode);
+
+	memset(response, 0xa5, sizeof(response));
+	response_len = 0U;
+	CHECK(h != NULL);
+	if (h == NULL) {
+		return;
+	}
+	CHECK(h->func(cmd, len, response, &response_len) == BTP_STATUS_SUCCESS);
+	CHECK(response[BTP_DATA_MAX_SIZE] == 0xa5U);
+	CHECK(response_len <= BTP_DATA_MAX_SIZE && response[0] == 1U);
+}
+
+static uint8_t wire(uint8_t opcode, const void *cmd, uint16_t len)
+{
+	vendor_command(opcode, cmd, len);
+	if (response[1] != BTP_NO_OK) {
+		CHECK(response_len == 2U);
+	}
+	return response[1];
 }
 static uint8_t configure(bool enabled)
 {
@@ -435,7 +520,7 @@ static void setup(void)
 	atomic_set_bit(test_chan.flags, ATT_CONNECTED);
 	fault_live = &test_chan;
 	memset(fault_boot, 0x42, sizeof(fault_boot));
-	value = (struct gatt_value){ .len = 1U, .data = stored };
+	value = (struct gatt_value){ .len = 1U, .capacity = sizeof(stored), .data = stored };
 	tester_set_bit(value.flags, GATT_VALUE_CCC_FLAG);
 	server_db[0] = (struct bt_gatt_attr)BT_GATT_ATTRIBUTE(
 		&declaration_uuid.uuid, BT_GATT_PERM_READ, NULL, NULL, NULL);
@@ -457,7 +542,9 @@ static void setup(void)
 	managed.cfg[0].value = 1U;
 	bt_att_test_notify_register(&tester_notify_observer);
 	CHECK(tester_init_blehub_attestation() == BTP_STATUS_SUCCESS);
-	CHECK(read_image_attestation(NULL, 0U, response, &length) == BTP_STATUS_SUCCESS);
+	check_vendor_commands();
+	vendor_command(0x01U, NULL, 0U);
+	length = response_len;
 	CHECK(length <= BTP_DATA_MAX_SIZE);
 	/* Typed wire helpers and actual attestation declare exactly the compiled capability. */
 	CHECK(strlen(BTP_NOTIFY_OBSERVATION_CAPABILITY) <= 32U);
@@ -477,32 +564,60 @@ static void setup(void)
 }
 static void test_wire_and_default_off(void)
 {
-	uint8_t query = 1U;
 	struct btp_notify_observation_configure_cmd cmd = { .version = 1U, .enable = 1U };
+	const uint8_t one_shot = 0U;
+	const uint8_t trailing[] = {1U, 0U};
+	const uint8_t persistent[] = {1U, 1U, 1U, 0U, 0x34U, 0x12U, 0x78U, 0x56U, 0xfbU};
+	uint8_t query = 1U;
 
-	CHECK(wire(0x20U, &query, 1U) == BTP_NO_NOT_READY);
+	CHECK(BTP_NOTIFY_OBSERVATION_QUERY == 0x23U);
+	CHECK(BTP_NOTIFY_OBSERVATION_CONFIGURE == 0x21U);
+	CHECK(BTP_NOTIFY_OBSERVATION_READ == 0x22U);
+	CHECK(set_advertising_policy(NULL, 0U, response, &response_len) == BTP_STATUS_FAILED);
+	CHECK(set_advertising_policy(trailing, sizeof(trailing), response, &response_len) ==
+	      BTP_STATUS_FAILED);
+	CHECK(policy_writes == 0U);
+	vendor_command(0x20U, &one_shot, sizeof(one_shot));
+	CHECK(response_len == 9U && response[1] == one_shot);
+	CHECK(policy_writes == 1U && advertising_policy == one_shot);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_QUERY, &query, 1U) == BTP_NO_NOT_READY);
 	fault_boot_ready = true;
-	CHECK(wire(0x20U, &query, 1U) == BTP_NO_OK);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_QUERY, &query, 1U) == BTP_NO_OK);
+	CHECK(policy_writes == 1U && advertising_policy == one_shot);
 	CHECK(response_len == sizeof(struct btp_notify_observation_query_rp));
 	CHECK(((struct btp_notify_observation_query_rp *)response)->enabled == 0U);
 	CHECK(update(0xef) == BTP_STATUS_SUCCESS);
 	CHECK(notify_capture.sequence == 0U && null_submissions == 1U && saved_tx == NULL);
-	CHECK(wire(0x20U, &query, 0U) == BTP_NO_VERSION);
+	CHECK(tester_notify_observation_command(0x20U, &query, 1U, response, &response_len) ==
+	      BTP_STATUS_SUCCESS);
+	CHECK(response_len == 2U && response[1] == BTP_NO_INVALID);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_QUERY, &query, 0U) == BTP_NO_VERSION);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_QUERY, trailing, sizeof(trailing)) == BTP_NO_INVALID);
+	vendor_command(0x20U, &query, 1U);
+	CHECK(response_len == sizeof(persistent));
+	CHECK(memcmp(response, persistent, sizeof(persistent)) == 0);
 	query = 2U;
-	CHECK(wire(0x20U, &query, 1U) == BTP_NO_VERSION);
+	CHECK(set_advertising_policy(&query, 1U, response, &response_len) == BTP_STATUS_FAILED);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_QUERY, &query, 1U) == BTP_NO_VERSION);
+	CHECK(policy_writes == 2U && advertising_policy == 1U);
 	memcpy(cmd.owner, owner, 16U);
-	CHECK(wire(0x21U, &cmd, sizeof(cmd)) == BTP_NO_BOOT_MISMATCH);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &cmd, sizeof(cmd)) == BTP_NO_BOOT_MISMATCH);
 	memcpy(cmd.boot, fault_boot, 16U);
-	CHECK(wire(0x21U, &cmd, sizeof(cmd) - 1U) == BTP_NO_INVALID);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &cmd, sizeof(cmd) - 1U) == BTP_NO_INVALID);
 	CHECK(configure(true) == BTP_NO_OK);
 	cmd.enable = 2U;
-	CHECK(wire(0x21U, &cmd, sizeof(cmd)) == BTP_NO_INVALID);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &cmd, sizeof(cmd)) == BTP_NO_INVALID);
 	cmd.enable = 1U;
 	cmd.owner[0]++;
-	CHECK(wire(0x21U, &cmd, sizeof(cmd)) == BTP_NO_OWNER_MISMATCH);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &cmd, sizeof(cmd)) == BTP_NO_OWNER_MISMATCH);
 	handoff_failed = true;
-	CHECK(wire(0x21U, &cmd, sizeof(cmd)) == BTP_NO_NOT_READY);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &cmd, sizeof(cmd)) == BTP_NO_NOT_READY);
+	query = 1U;
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_QUERY, &query, 1U) == BTP_NO_NOT_READY);
 	handoff_failed = false;
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_QUERY, &query, 1U) == BTP_NO_OK);
+	CHECK(response_len == 156U && notify_capture.enabled && notify_capture.sequence == 0U);
+	CHECK(policy_writes == 2U && advertising_policy == 1U);
 }
 static void test_gates_and_submission(void)
 {
@@ -787,17 +902,18 @@ static void test_owner_rotation(void)
 	CHECK(update(0x60) == BTP_STATUS_SUCCESS);
 	first = notify_capture.sequence;
 	rotate = config_for(next, false);
-	CHECK(wire(0x21U, &rotate, sizeof(rotate)) == BTP_NO_BUSY);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &rotate, sizeof(rotate)) == BTP_NO_BUSY);
 	stale = config_for(owner, false);
 	CHECK(configure(false) == BTP_NO_OK);
 	rotate = config_for(next, true);
-	CHECK(wire(0x21U, &rotate, sizeof(rotate)) == BTP_NO_BUSY);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &rotate, sizeof(rotate)) == BTP_NO_BUSY);
 	rotate.enable = 0U;
-	CHECK(wire(0x21U, &rotate, sizeof(rotate)) == BTP_NO_OK);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &rotate, sizeof(rotate)) == BTP_NO_OK);
 	memcpy(owner, next, sizeof(owner));
 	CHECK(notify_capture.sequence == first &&
 	      notify_capture.owner_generation == generation + 1U);
-	CHECK(wire(0x21U, &stale, sizeof(stale)) == BTP_NO_OWNER_MISMATCH);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &stale, sizeof(stale)) ==
+	      BTP_NO_OWNER_MISMATCH);
 	CHECK(configure(true) == BTP_NO_OK);
 	CHECK(update(0x60) == BTP_STATUS_SUCCESS);
 	second = notify_capture.sequence;
@@ -815,8 +931,8 @@ static void test_owner_rotation(void)
 	memcpy(read.boot, fault_boot, sizeof(read.boot));
 	memcpy(read.owner, owner, sizeof(read.owner));
 	sys_put_le32(first, read.sequence);
-	CHECK(wire(0x22U, &read, sizeof(read)) == BTP_NO_OWNER_MISMATCH);
-	CHECK(wire(0x20U, &query, 1U) == BTP_NO_OK);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_READ, &read, sizeof(read)) == BTP_NO_OWNER_MISMATCH);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_QUERY, &query, 1U) == BTP_NO_OK);
 	CHECK(((struct btp_notify_observation_query_rp *)response)->profile == 2U);
 	CHECK(((struct btp_notify_observation_query_rp *)response)->batch_flags ==
 	      (BTP_NO_BATCH_COMPILED | BTP_NO_AUTO_BATCHING | BTP_NO_LIVE_PEER |
@@ -824,11 +940,12 @@ static void test_owner_rotation(void)
 	CHECK(sys_get_le16(((struct btp_notify_observation_query_rp *)response)->flush_ms) == 1U);
 	CHECK(configure(false) == BTP_NO_OK);
 	rotate = config_for(previous_owner, false);
-	CHECK(wire(0x21U, &rotate, sizeof(rotate)) == BTP_NO_OK);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &rotate, sizeof(rotate)) == BTP_NO_OK);
 	memcpy(owner, previous_owner, sizeof(owner));
 	CHECK(configure(true) == BTP_NO_OK);
 	/* Even reuse of a nonce cannot revive the stale generation's disable command. */
-	CHECK(wire(0x21U, &stale, sizeof(stale)) == BTP_NO_STALE_OWNER);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &stale, sizeof(stale)) ==
+	      BTP_NO_STALE_OWNER);
 	CHECK(notify_capture.enabled && notify_capture.sequence == second);
 	/* Rotate again with an already-submitted, buffer-released PDU awaiting HCI completion. */
 	CHECK(update(0x64) == BTP_STATUS_SUCCESS);
@@ -838,7 +955,7 @@ static void test_owner_rotation(void)
 	late_token = saved_cookie;
 	CHECK(configure(false) == BTP_NO_OK);
 	rotate = config_for(next, false);
-	CHECK(wire(0x21U, &rotate, sizeof(rotate)) == BTP_NO_OK);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &rotate, sizeof(rotate)) == BTP_NO_OK);
 	memcpy(owner, next, sizeof(owner));
 	CHECK(configure(true) == BTP_NO_OK);
 	CHECK(update(0x64) == BTP_STATUS_SUCCESS);
@@ -851,7 +968,7 @@ static void test_owner_rotation(void)
 	saved_tx(&central, saved_cookie, 0);
 	CHECK(configure(false) == BTP_NO_OK);
 	rotate = config_for(previous_owner, false);
-	CHECK(wire(0x21U, &rotate, sizeof(rotate)) == BTP_NO_OK);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &rotate, sizeof(rotate)) == BTP_NO_OK);
 	memcpy(owner, previous_owner, sizeof(owner));
 	CHECK(configure(true) == BTP_NO_OK);
 	b = read_record_owner(second, next);
@@ -955,7 +1072,8 @@ static void test_retry_late_and_bounds(void)
 	memcpy(foreign.boot, fault_boot, sizeof(foreign.boot));
 	memcpy(foreign.owner, owner, sizeof(foreign.owner));
 	foreign.owner[0]++;
-	CHECK(wire(0x21U, &foreign, sizeof(foreign)) == BTP_NO_OWNER_MISMATCH);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &foreign, sizeof(foreign)) ==
+	      BTP_NO_OWNER_MISMATCH);
 	CHECK(configure(true) == BTP_NO_OK);
 	ccc_values[0].value = 0U;
 	for (unsigned int i = 0U; i < BTP_NOTIFY_OBSERVATION_CAPACITY; i++) {
@@ -970,7 +1088,7 @@ static void test_retry_late_and_bounds(void)
 	memcpy(evicted.boot, fault_boot, sizeof(evicted.boot));
 	memcpy(evicted.owner, owner, sizeof(evicted.owner));
 	sys_put_le32(sequence, evicted.sequence);
-	CHECK(wire(0x22U, &evicted, sizeof(evicted)) == BTP_NO_NOT_FOUND);
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_READ, &evicted, sizeof(evicted)) == BTP_NO_NOT_FOUND);
 	CHECK((notify_capture.flags & (BTP_NO_EVICTED | BTP_NO_HISTORY_INCOMPLETE)) != 0U);
 	notify_observer->disconnected();
 	after = read_record(notify_capture.sequence);
@@ -992,8 +1110,10 @@ static void test_retry_late_and_bounds(void)
 	after = read_record(notify_capture.sequence);
 	CHECK(after.decision == BTP_NO_UNSUPPORTED_CCC);
 	ccc_values[0].value = 0U;
-	value.len = 2U;
+	/* No backing server pool is available to grow the value. */
+	value.capacity = 0U;
 	CHECK(update(0x36) == BTP_STATUS_FAILED);
+	value.capacity = sizeof(stored);
 	after = read_record(notify_capture.sequence);
 	CHECK(after.decision == BTP_NO_STORAGE_FAILED && sys_get_le32(after.flags) == 0U);
 	/* Exact boundary and explicit truncation are independent of submission. */
@@ -1058,6 +1178,8 @@ static void run_tests(void)
 	CHECK(fault_connection_epoch == 11U && fault_bearer_epoch == 12U &&
 	      fault_database_epoch == 13U);
 	CHECK(lock_depth == 0 && queued == NULL && conn_refs == 0U);
+	CHECK(dev_lock.lock_count == 0U && gatt_value_lock.lock_count == 0U);
+	CHECK(sched_lock_depth == 0U);
 }
 #ifdef NOTIFY_STANDALONE
 static void sample_wire(const char *name, uint8_t opcode, const void *cmd, uint16_t len)

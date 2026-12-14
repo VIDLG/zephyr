@@ -326,13 +326,13 @@ static void process_cmd(struct btp_buf *cmd)
 
 		if (len > BTP_DATA_MAX_SIZE) {
 			status = BTP_STATUS_FAILED;
-			LOG_ERR("Data len exceeds BTP MTU %u > %u", len, BTP_DATA_MAX_SIZE);
+			LOG_ERR("Data len exceeds BTP MTU %u > %zu", len, BTP_DATA_MAX_SIZE);
 		} else if (btp->index != hdr->index) {
 			status = BTP_STATUS_FAILED;
 			LOG_ERR("Index mismatch %u != %u", btp->index, hdr->index);
 		} else if ((btp->expect_len >= 0) && (btp->expect_len != len)) {
 			status = BTP_STATUS_FAILED;
-			LOG_ERR("len mismatch %u != %u", btp->expect_len, len);
+			LOG_ERR("len mismatch %zd != %u", btp->expect_len, len);
 		} else {
 #if defined(CONFIG_BTTESTER_ATT_FAULT)
 			status = fault_dispatch(btp, hdr, len, cmd->rsp, &rsp_len);

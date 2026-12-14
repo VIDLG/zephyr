@@ -55,7 +55,7 @@ original metadata-matching predicate nor packet bytes/headroom/grouping are chan
 
 The real deferred flush may run after the lexical RX scope is gone. The sideband then supplies
 its cookies to ATT admission, retries, fixed-channel submission, release and TX observations.
-The original single-entry conversion to opcode 0x1b and multi-entry opcode 0x23 are both supported.
+The ATT layer uses opcode 0x1b for a single entry and 0x23 for multiple entries.
 Receipts expose the actual final opcode, total entries, tracked count and a shared numeric PDU
 sequence. BATCH_APPEND means the automatic/aggregate builder was used, not necessarily that the
 final packet contained multiple entries. PDU_SEEN occurs at ATT send, possibly long after BOUND
@@ -155,8 +155,18 @@ receipt. Reread QUERY with the same expected identity and preserve the primary t
 Wire version 1
 **************
 
-Service/index remain **0xff/0xff** using the single existing vendor registration. The authoritative
-packed byte-array layouts and enum/bit values are in ``src/btp/btp_notify_observation.h``.
+Service/index remain **0xff/0xff** using the single existing vendor registration. Vendor opcode
+0x20 takes one policy byte (0 one-shot, 1 persistent) and writes the policy for future
+restarts. It returns nine bytes on success. Sending the QUERY payload ``01`` to 0x20 would
+select persistent advertising. Never probe that opcode for observation support.
+
+With observation enabled, the internal ``tester_supported_commands()`` bitmap for service
+0xff is ``02 00 7f 00 0f``. The last byte includes 0x20 through 0x23. The fixture registers
+this service separately from Core. Its 0x01 returns image attestation, so generic vendor
+Read Supported Commands cannot retrieve this bitmap. Check the attested capability and use
+0x23 for QUERY. Older images may reject 0x23 even with the same capability string.
+
+See ``src/btp/btp_notify_observation.h`` for the packed observation layouts and bit values.
 Integers are little-endian; signed errors are two's-complement i32; nonce/address bytes are opaque.
 Every response begins ``version:u8=1, result:u8``. Nonzero results have exactly two bytes, no body:
 
@@ -165,7 +175,7 @@ Every response begins ``version:u8=1, result:u8``. Nonzero results have exactly 
 new owner fail closed. Prove/initialize boot through existing GET_LIMITS or connection setup;
 NOT_READY never substitutes a constant nonce.
 
-* **0x20 QUERY**: ``version:u8``, exactly **1 byte**; success **156 bytes**.
+* **0x23 QUERY** takes ``version:u8`` (exactly **1 byte**) and returns **156 bytes** on success.
 * **0x21 CONFIGURE**: exactly **54 bytes**::
 
      version:u8, expected_boot[16], expected_current_owner[16],
@@ -254,9 +264,12 @@ Validation
 ``notification_observation/`` is the unit_testing discovery entry and Mac source-inclusion runner.
 It includes production Tester/vendor/observer files and verbatim extracted ATT queue/send types
 and functions, GATT inner notify builder, append/deferred flush/single-conversion/cleanup functions,
-metadata matching, and fault identity/STATUS readers. Kernel scheduling, peer feature state,
-connection enumeration/allocation and lower transport are bounded substitutes. The outer notify
-wrapper substitute asserts unchanged NULL callback/user_data. Real UUID/address/net-buffer helpers
+metadata matching, fault identity/STATUS readers, and BTP handler registration, lookup and
+supported command encoding. The test checks unique vendor opcodes, lengths and the distinction
+between a policy write and a read-only QUERY. Kernel scheduling, mutexes,
+GAP advertising state, peer feature state, connection enumeration/allocation and lower transport
+are bounded substitutes. The outer notify wrapper substitute asserts unchanged NULL
+callback/user_data. Real UUID/address/net-buffer helpers
 and actual production wire parsing/encoding execute; there is no duplicated behavioral model or
 source-pattern assertion. Only the attestation ELF section name is adapted for Mach-O.
 

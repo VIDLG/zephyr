@@ -6,8 +6,9 @@ Attestation encoder tests
 
 Both profiles compile ``src/main.c`` and the production
 ``tests/bluetooth/tester/src/btp_blehub_attestation.c`` from ``ZEPHYR_BASE``.
-The test supplies only the vendor-command registration spy. It calls the
-registered attestation handler, rather than a second encoder implementation.
+The test captures the vendor table with the observer disabled. It checks that
+advertising policy (0x20) is registered and observation (0x21--0x23) is absent.
+The registered attestation handler runs with GAP stubs that fail the test if called.
 When using a test directory outside the source checkout, set ``ZEPHYR_BASE``
 to the checkout that owns the production sources and build system.
 
