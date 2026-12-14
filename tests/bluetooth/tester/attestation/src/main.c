@@ -3,6 +3,9 @@
 
 #include <errno.h>
 #include <string.h>
+#if defined(CONFIG_BTTESTER_ATT_FAULT)
+#include <zephyr/bluetooth/bluetooth.h>
+#endif
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/ztest.h>
 
@@ -10,6 +13,7 @@
 #include "btp/btp_blehub_attestation.h"
 
 static const struct btp_handler *attestation;
+static const struct btp_handler *limits;
 
 /* The shared vendor table references GAP even in the standalone encoder build. */
 int tester_gap_set_advertising_policy(uint8_t policy)
@@ -32,6 +36,8 @@ void tester_register_vendor_command_handlers(const struct btp_handler *handlers,
 	for (size_t i = 0U; i < num; i++) {
 		if (handlers[i].opcode == 0x01U) {
 			attestation = &handlers[i];
+		} else if (handlers[i].opcode == 0x10U) {
+			limits = &handlers[i];
 		} else if (handlers[i].opcode == 0x20U) {
 			zassert_equal(handlers[i].index, BTP_INDEX_NONE);
 			zassert_equal(handlers[i].expect_len, 1);
@@ -41,6 +47,33 @@ void tester_register_vendor_command_handlers(const struct btp_handler *handlers,
 	}
 	zassert_true(policy_registered);
 }
+
+#if defined(CONFIG_BTTESTER_ATT_FAULT)
+ZTEST(attestation_encoder, test_cold_fault_owner)
+{
+	uint8_t response[BTP_DATA_MAX_SIZE];
+	uint16_t len = 0U;
+	uint8_t version = 0U;
+
+	zassert_false(bt_is_ready());
+	zassert_equal(tester_init_blehub_attestation(), BTP_STATUS_SUCCESS);
+	zassert_not_null(limits);
+	/* Only the ATT owner can reject the version. This also tests targets
+	 * where the entropy provider needs a live controller for a valid nonce.
+	 */
+	zassert_equal(limits->func(&version, 1U, response, &len), BTP_STATUS_SUCCESS);
+	zassert_equal(len, 2U);
+	zassert_equal(response[0], 2U);
+	zassert_equal(response[1], 8U, "Expected FAULT_PROTOCOL from the cold owner");
+#if defined(CONFIG_BT_CTLR_CRYPTO) && defined(CONFIG_HARDWARE_DEVICE_CS_GENERATOR)
+	version = 2U;
+	zassert_equal(limits->func(&version, 1U, response, &len), BTP_STATUS_SUCCESS);
+	zassert_equal(len, 61U);
+	zassert_equal(response[1], 0U);
+#endif
+	zassert_false(bt_is_ready());
+}
+#endif
 
 ZTEST(attestation_encoder, test_capabilities)
 {

@@ -364,6 +364,13 @@ void tester_gap_advertising_state(struct tester_gap_advertising_state *state)
 		.last_resume_error = -5,
 	};
 }
+static bool host_ready = true;
+
+bool bt_is_ready(void)
+{
+	return host_ready;
+}
+
 static bool handoff_failed;
 uint8_t bt_att_fault_call(bt_att_fault_control_t control, const void *cmd, uint16_t len,
 			 void *rsp, uint16_t *rsp_len)
@@ -580,9 +587,12 @@ static void test_wire_and_default_off(void)
 	vendor_command(0x20U, &one_shot, sizeof(one_shot));
 	CHECK(response_len == 9U && response[1] == one_shot);
 	CHECK(policy_writes == 1U && advertising_policy == one_shot);
+	host_ready = false;
 	CHECK(wire(BTP_NOTIFY_OBSERVATION_QUERY, &query, 1U) == BTP_NO_NOT_READY);
 	fault_boot_ready = true;
+	CHECK(wire(BTP_NOTIFY_OBSERVATION_CONFIGURE, &cmd, sizeof(cmd)) == BTP_NO_NOT_READY);
 	CHECK(wire(BTP_NOTIFY_OBSERVATION_QUERY, &query, 1U) == BTP_NO_OK);
+	host_ready = true;
 	CHECK(policy_writes == 1U && advertising_policy == one_shot);
 	CHECK(response_len == sizeof(struct btp_notify_observation_query_rp));
 	CHECK(((struct btp_notify_observation_query_rp *)response)->enabled == 0U);

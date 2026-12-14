@@ -12,6 +12,9 @@
 #include <string.h>
 
 #include <zephyr/autoconf.h>
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+#include <zephyr/bluetooth/bluetooth.h>
+#endif
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/util.h>
 
@@ -306,6 +309,9 @@ FAULT_CONTROL(fault_arm_read, 0x16U)
 	static uint8_t name##_owner(const void *cmd, uint16_t len, \
 				    void *rsp, uint16_t *rsp_len) \
 	{ \
+		if ((code) != BTP_NOTIFY_OBSERVATION_QUERY && !bt_is_ready()) { \
+			return BTP_STATUS_FAILED; \
+		} \
 		return tester_notify_observation_command(code, cmd, len, rsp, rsp_len); \
 	} \
 	static uint8_t name(const void *cmd, uint16_t len, void *rsp, uint16_t *rsp_len) \

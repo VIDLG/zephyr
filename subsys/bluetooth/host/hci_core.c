@@ -167,6 +167,19 @@ static void bt_workq_start(void)
 	bt_workq_started = true;
 }
 
+#if defined(CONFIG_BT_TESTING_ATT_FAULT)
+/* The tester can read fault limits before registering GAP. Run those reads
+ * on the same cooperative queue that owns ATT after bt_enable().
+ */
+static int bt_att_fault_owner_init(void)
+{
+	bt_workq_start();
+	return 0;
+}
+
+SYS_INIT(bt_att_fault_owner_init, POST_KERNEL, 999);
+#endif
+
 static void init_work(struct k_work *work);
 
 struct bt_dev bt_dev = {

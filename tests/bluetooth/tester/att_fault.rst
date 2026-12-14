@@ -31,6 +31,9 @@ use protocol version 2 and a two-byte version/result reply header. Nonzero resul
 Integers are little-endian; tickets are encoded field by field, not as padded C structures.
 
 * 0x10: GET_LIMITS, one-byte version request, 61-byte successful reply.
+  Fault test images start the ATT owner queue before GAP registration.
+  On the nRF52840 DK this permits a cold read of the boot nonce without
+  enabling Bluetooth. Entropy failure still returns NOT_READY.
 * 0x11: ARM_WRITE, 62-byte common header followed by two length-prefixed values.
 * 0x12: ARM_CCC, exactly 66 bytes: common header followed by before/requested little-endian
   u16 values. Any exact requested u16 is admissible, including no-op, mode changes and reserved

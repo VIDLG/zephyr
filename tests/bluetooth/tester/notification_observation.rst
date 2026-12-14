@@ -173,7 +173,9 @@ Every response begins ``version:u8=1, result:u8``. Nonzero results have exactly 
 0 OK; 1 INVALID; 2 VERSION; 3 NOT_READY; 4 BOOT_MISMATCH; 5 OWNER_MISMATCH; 6 NOT_FOUND;
 7 BUSY; 8 STALE_OWNER; 9 OWNER_EXHAUSTED. Wrong lengths/trailing bytes, invalid enable and zero
 new owner fail closed. Prove/initialize boot through existing GET_LIMITS or connection setup;
-NOT_READY never substitutes a constant nonce.
+NOT_READY never substitutes a constant nonce. On the nRF52840 DK a cold
+GET_LIMITS followed by QUERY runs on the ATT owner queue before GAP
+registration. CONFIGURE and READ require a ready Bluetooth host.
 
 * **0x23 QUERY** takes ``version:u8`` (exactly **1 byte**) and returns **156 bytes** on success.
 * **0x21 CONFIGURE**: exactly **54 bytes**::
