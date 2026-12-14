@@ -278,8 +278,17 @@ int bt_smp_sign(struct bt_conn *conn, struct net_buf *buf)
 {
 	abort();
 }
+
+static struct bt_gatt_indicate_params *pending_indication;
+
 int bt_gatt_indicate(struct bt_conn *conn, struct bt_gatt_indicate_params *params)
 {
+	CHECK(conn == &central && pending_indication == NULL);
+	CHECK(params->data != NULL);
+	if (fail_pdu) {
+		return -ENOMEM;
+	}
+	pending_indication = params;
 	return 0;
 }
 int bt_gatt_notify_cb(struct bt_conn *conn, struct bt_gatt_notify_params *params)
@@ -700,6 +709,67 @@ static void test_gates_and_submission(void)
 	subscribers = 1U;
 	CHECK(conn_refs == 0U);
 }
+
+static void complete_indication(uint8_t err)
+{
+	struct bt_gatt_indicate_params *params = pending_indication;
+	bool valid = params != NULL && params->func != NULL && params->destroy != NULL;
+
+	CHECK(valid);
+	if (!valid) {
+		return;
+	}
+
+	params->func(&central, params, err);
+	/* The host still owns the parameters between the result and destroy callbacks. */
+	CHECK(update(0x55) == BTP_STATUS_FAILED);
+	params->destroy(params);
+	pending_indication = NULL;
+}
+
+static void test_indication_lifetime(void)
+{
+	struct btp_gatt_set_value_cmd empty = { .attr_id = sys_cpu_to_le16(41U) };
+	struct btp_notify_observation_record record;
+	uint16_t len = 0U;
+	uint32_t updates;
+
+	ccc_values[0].value = BT_GATT_CCC_INDICATE;
+	managed.value = BT_GATT_CCC_INDICATE;
+	managed.cfg[0].value = BT_GATT_CCC_INDICATE;
+	/* Each failure before submission must leave the next attempt free to proceed. */
+	value.capacity = 0U;
+	CHECK(update(0x51) == BTP_STATUS_FAILED);
+	value.capacity = sizeof(stored);
+	subscribers = 0U;
+	CHECK(update(0x52) == BTP_STATUS_FAILED && stored[0] == 0x52);
+	subscribers = 1U;
+	fail_pdu = true;
+	CHECK(update(0x53) == BTP_STATUS_FAILED && stored[0] == 0x53);
+	fail_pdu = false;
+	CHECK(update(0x54) == BTP_STATUS_SUCCESS);
+	record = read_record(notify_capture.sequence);
+	CHECK(record.decision == BTP_NO_OTHER_MODE && sys_get_le32(record.flags) == BTP_NO_UPDATED);
+	updates = notify_capture.counters[BTP_NO_UPDATES];
+	CHECK(set_value(&empty, sizeof(empty), response, &len) == BTP_STATUS_FAILED);
+	complete_indication(0U);
+	CHECK(value.len == 1U && stored[0] == 0x54);
+	CHECK(notify_capture.counters[BTP_NO_UPDATES] == updates);
+
+	value.data = NULL;
+	value.len = 0U;
+	value.capacity = 0U;
+	CHECK(set_value(&empty, sizeof(empty), response, &len) == BTP_STATUS_SUCCESS);
+	CHECK(pending_indication != NULL && pending_indication->len == 0U);
+	complete_indication(BT_ATT_ERR_UNLIKELY);
+	CHECK(conn_refs == 0U && atomic_get(&indicate_in_flight) == 0);
+	value.data = stored;
+	value.capacity = sizeof(stored);
+	ccc_values[0].value = BT_GATT_CCC_NOTIFY;
+	managed.value = BT_GATT_CCC_NOTIFY;
+	managed.cfg[0].value = BT_GATT_CCC_NOTIFY;
+}
+
 static void test_channel_and_metadata_errors(void)
 {
 	struct btp_notify_observation_record r;
@@ -1186,6 +1256,7 @@ static void run_tests(void)
 	status_length = status.len;
 	test_wire_and_default_off();
 	test_gates_and_submission();
+	test_indication_lifetime();
 	test_channel_and_metadata_errors();
 	test_deferred_batches();
 	test_owner_rotation();

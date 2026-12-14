@@ -425,6 +425,13 @@ static ssize_t read_value(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 	return ret;
 }
 
+/* Only tester attributes using read_value store a gatt_value in user_data. */
+static bool is_value_attr(const struct bt_gatt_attr *attr)
+{
+	return IS_ARRAY_ELEMENT(server_db, attr) && attr->read == read_value &&
+	       attr->user_data != NULL;
+}
+
 static K_MUTEX_DEFINE(gatt_ev_lock);
 static uint8_t gatt_ev_buf[BT_ATT_MAX_ATTRIBUTE_LEN +
 			   sizeof(struct btp_gatt_attr_value_changed_ev)];
@@ -964,13 +971,17 @@ struct set_value {
 	uint16_t len;
 };
 
-struct bt_gatt_indicate_params indicate_params;
 static atomic_t indicate_in_flight;
+
+static void indicate_destroy(struct bt_gatt_indicate_params *params)
+{
+	/* The host still uses the parameters after the result callback returns. */
+	atomic_clear(&indicate_in_flight);
+}
 
 static void indicate_cb(struct bt_conn *conn,
 			struct bt_gatt_indicate_params *params, uint8_t err)
 {
-	atomic_clear(&indicate_in_flight);
 	if (err != 0U) {
 		LOG_ERR("Indication fail");
 	} else {
@@ -1027,15 +1038,17 @@ static int get_single_subscriber(const struct bt_gatt_attr *attr, uint16_t ccc_t
 
 static uint8_t alloc_value(struct bt_gatt_attr *attr, struct set_value *data)
 {
+	static const uint8_t empty_value;
 	struct gatt_value *value;
 	struct bt_conn *conn = NULL;
-	uint8_t ccc_value;
+	const uint8_t *payload;
+	uint8_t ccc_value = 0U;
+	bool indicate;
 	size_t subscriber_count = 0U;
 #if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
 	uint32_t observation_cookie;
 #endif
-	int err = 0;
-	int i;
+	int err;
 
 	/* Value has been already set while adding CCC to the gatt_db */
 	if (!bt_uuid_cmp(attr->uuid, BT_UUID_GATT_CCC)) {
@@ -1047,14 +1060,30 @@ static uint8_t alloc_value(struct bt_gatt_attr *attr, struct set_value *data)
 		return set_cep_value(attr, data->value, data->len);
 	}
 
+	if (!is_value_attr(attr)) {
+		return BTP_STATUS_FAILED;
+	}
+
+	value = attr->user_data;
+	if (tester_test_bit(value->flags, GATT_VALUE_CCC_FLAG)) {
+		/* The characteristic declaration immediately precedes the value. */
+		int i = ccc_find_by_attr(attr->handle - 1U);
+
+		if (i >= 0) {
+			ccc_value = ccc_values[i].value;
+		}
+	}
+
+	/* Notify takes precedence when both bits are set. Reserve before growing storage. */
+	indicate = (ccc_value & BT_GATT_CCC_NOTIFY) == 0U &&
+		   (ccc_value & BT_GATT_CCC_INDICATE) != 0U;
+	if (indicate && !atomic_cas(&indicate_in_flight, 0, 1)) {
+		return BTP_STATUS_FAILED;
+	}
+
 #if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
 	observation_cookie = notify_observation_begin(attr, data);
 #endif
-	value = attr->user_data;
-	if (!value) {
-		LOG_ERR("GATT value has no storage: handle 0x%04x", attr->handle);
-		return BTP_STATUS_FAILED;
-	}
 
 	/*
 	 * Grow the value buffer if the host stores a longer value. The length is
@@ -1067,91 +1096,68 @@ static uint8_t alloc_value(struct bt_gatt_attr *attr, struct set_value *data)
 		if (value->len > 0U) {
 			memcpy(value->data, data->value, value->len);
 		}
+		/* The host copies the payload even for an unallocated, empty value. */
+		payload = value->len == 0U ? &empty_value : value->data;
 	}
 	k_mutex_unlock(&gatt_value_lock);
 
-	if (err) {
+	if (err != 0) {
 		LOG_ERR("GATT value set failed: handle 0x%04x len %u err %d",
 			attr->handle, data->len, err);
-		return BTP_STATUS_FAILED;
+		goto done;
 	}
 
 #if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
 	notify_observation_updated(observation_cookie);
 #endif
 
-	/** Handle of attribute is 1 less that handle to its value */
-	i = ccc_find_by_attr(attr->handle - 1);
+	if ((ccc_value & BT_GATT_CCC_NOTIFY) != 0U) {
+		err = get_single_subscriber(attr, BT_GATT_CCC_NOTIFY, &conn, &subscriber_count);
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+		notify_observation_selected(observation_cookie, attr, conn, subscriber_count, err);
+#endif
+		if (err == 0) {
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+			notify_observation_call(observation_cookie, false, 0);
+			bt_att_test_notify_scope(observation_cookie);
+#endif
+			err = bt_gatt_notify(conn, attr, payload, data->len);
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+			bt_att_test_notify_scope(0U);
+			notify_observation_call(observation_cookie, true, err);
+#endif
+		}
+	} else if (indicate) {
+		static struct bt_gatt_indicate_params params = {
+			.func = indicate_cb,
+			.destroy = indicate_destroy,
+		};
 
-	if (i < 0) {
-		ccc_value = 0;
-	} else {
-		ccc_value = ccc_values[i].value;
+		err = get_single_subscriber(attr, BT_GATT_CCC_INDICATE, &conn, &subscriber_count);
+		if (err == 0) {
+			params.attr = attr;
+			params.data = payload;
+			params.len = data->len;
+			err = bt_gatt_indicate(conn, &params);
+		}
+	} else if (ccc_value != 0U) {
+		err = -EINVAL;
 	}
 
-	if (tester_test_bit(value->flags, GATT_VALUE_CCC_FLAG) && ccc_value) {
-		if (ccc_value & BT_GATT_CCC_NOTIFY) {
-			err = get_single_subscriber(attr, BT_GATT_CCC_NOTIFY, &conn,
-						    &subscriber_count);
+	if (conn != NULL) {
+		bt_conn_unref(conn);
+	}
 #if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
-			notify_observation_selected(observation_cookie, attr, conn,
-						    subscriber_count, err);
-#endif
-			if (!err) {
-#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
-				notify_observation_call(observation_cookie, false, 0);
-				bt_att_test_notify_scope(observation_cookie);
-#endif
-				err = bt_gatt_notify(conn, attr, value->data, value->len);
-#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
-				bt_att_test_notify_scope(0U);
-				notify_observation_call(observation_cookie, true, err);
-#endif
-			}
-		} else if (ccc_value & BT_GATT_CCC_INDICATE) {
-			err = get_single_subscriber(attr, BT_GATT_CCC_INDICATE, &conn,
-						    &subscriber_count);
-			if (!err) {
-				if (!atomic_cas(&indicate_in_flight, 0, 1)) {
-					err = -EBUSY;
-				} else {
-					indicate_params.attr = attr;
-					indicate_params.data = value->data;
-					indicate_params.len = value->len;
-					indicate_params.func = indicate_cb;
-					indicate_params.destroy = NULL;
-#if defined(CONFIG_BT_EATT)
-					indicate_params.chan_opt = BT_ATT_CHAN_OPT_NONE;
+	notify_observation_finish(observation_cookie, indicate);
 #endif
 
-					err = bt_gatt_indicate(conn, &indicate_params);
-					if (err != 0) {
-						atomic_clear(&indicate_in_flight);
-					}
-				}
-			}
-		} else {
-			err = -EINVAL;
-		}
-
-		if (conn) {
-			bt_conn_unref(conn);
-		}
-#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
-		notify_observation_finish(observation_cookie,
-			(ccc_value & BT_GATT_CCC_NOTIFY) == 0U &&
-			(ccc_value & BT_GATT_CCC_INDICATE) != 0U);
-#endif
-		if (err) {
-			return BTP_STATUS_FAILED;
-		}
-	} else {
-#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
-		notify_observation_finish(observation_cookie, false);
-#endif
+done:
+	/* A successful submission transfers the reservation to indicate_destroy(). */
+	if (indicate && err != 0) {
+		atomic_clear(&indicate_in_flight);
 	}
 
-	return BTP_STATUS_SUCCESS;
+	return err == 0 ? BTP_STATUS_SUCCESS : BTP_STATUS_FAILED;
 }
 
 static uint8_t set_value(const void *cmd, uint16_t cmd_len,
@@ -1227,16 +1233,8 @@ static int set_attr_enc_key_size(const struct bt_gatt_attr *attr,
 {
 	struct gatt_value *value;
 
-	/* Fail if requested attribute is a service */
-	if (!bt_uuid_cmp(attr->uuid, BT_UUID_GATT_PRIMARY) ||
-	    !bt_uuid_cmp(attr->uuid, BT_UUID_GATT_SECONDARY) ||
-	    !bt_uuid_cmp(attr->uuid, BT_UUID_GATT_INCLUDE)) {
-		return -EINVAL;
-	}
-
-	/* Fail if permissions are not set */
-	if (!(attr->perm & (GATT_PERM_ENC_READ_MASK |
-			    GATT_PERM_ENC_WRITE_MASK))) {
+	if (!is_value_attr(attr) ||
+	    (attr->perm & (GATT_PERM_ENC_READ_MASK | GATT_PERM_ENC_WRITE_MASK)) == 0U) {
 		return -EINVAL;
 	}
 
@@ -2453,7 +2451,7 @@ static uint8_t notify_mult(const void *cmd, uint16_t cmd_len,
 			}
 		}
 
-		if (attr == NULL || attr->read != read_value || attr->user_data == NULL) {
+		if (!is_value_attr(attr)) {
 			LOG_ERR("ATT handle %u not a valid value attribute in server DB", handle);
 			return BTP_STATUS_FAILED;
 		}
@@ -2531,7 +2529,8 @@ static uint8_t reset_server(const void *cmd, uint16_t cmd_len, void *rsp,
 	int err;
 
 	bt_conn_foreach(BT_CONN_TYPE_LE, reset_server_conn_check, &connected);
-	if (connected || !server_buf || server_reset_failed) {
+	if (connected || server_buf == NULL || server_reset_failed ||
+	    atomic_get(&indicate_in_flight) != 0) {
 		return BTP_STATUS_FAILED;
 	}
 
@@ -2560,7 +2559,6 @@ static uint8_t reset_server(const void *cmd, uint16_t cmd_len, void *rsp,
 	memset(server_svcs, 0, sizeof(server_svcs));
 	memset(server_db, 0, sizeof(server_db));
 	memset(ccc_values, 0, sizeof(ccc_values));
-	atomic_clear(&indicate_in_flight);
 	attr_count = 0U;
 	svc_attr_count = 0U;
 	svc_count = 0U;
@@ -2622,6 +2620,7 @@ struct get_attrs_foreach_data {
 	struct net_buf_simple *buf;
 	const struct bt_uuid *uuid;
 	uint8_t count;
+	bool failed;
 };
 
 static uint8_t get_attrs_rp(const struct bt_gatt_attr *attr, uint16_t handle,
@@ -2629,32 +2628,38 @@ static uint8_t get_attrs_rp(const struct bt_gatt_attr *attr, uint16_t handle,
 {
 	struct get_attrs_foreach_data *foreach = user_data;
 	struct btp_gatt_attr *gatt_attr;
+	uint8_t uuid_len;
 
-	if (foreach->uuid && bt_uuid_cmp(foreach->uuid, attr->uuid)) {
-
+	if (foreach->uuid != NULL && bt_uuid_cmp(foreach->uuid, attr->uuid) != 0) {
 		return BT_GATT_ITER_CONTINUE;
 	}
 
-	size_t uuid_len = (attr->uuid->type == BT_UUID_TYPE_16) ? 2U : 16U;
+	if (attr->uuid->type == BT_UUID_TYPE_16) {
+		uuid_len = BT_UUID_SIZE_16;
+	} else if (attr->uuid->type == BT_UUID_TYPE_128) {
+		uuid_len = BT_UUID_SIZE_128;
+	} else {
+		foreach->failed = true;
+		return BT_GATT_ITER_STOP;
+	}
 
-	if (net_buf_simple_tailroom(foreach->buf) < (sizeof(*gatt_attr) + uuid_len)) {
-		LOG_WRN("Truncating get_attrs response at %u entries", foreach->count);
+	/* BTP has no continuation marker for a partial attribute list. */
+	if (foreach->count == UINT8_MAX ||
+	    net_buf_simple_tailroom(foreach->buf) < sizeof(*gatt_attr) + uuid_len) {
+		LOG_WRN("GET_ATTRIBUTES response full at %u entries", foreach->count);
+		foreach->failed = true;
 		return BT_GATT_ITER_STOP;
 	}
 
 	gatt_attr = net_buf_simple_add(foreach->buf, sizeof(*gatt_attr));
 	gatt_attr->handle = sys_cpu_to_le16(handle);
 	gatt_attr->permission = attr->perm;
+	gatt_attr->type_length = uuid_len;
 
 	if (attr->uuid->type == BT_UUID_TYPE_16) {
-		gatt_attr->type_length = 2U;
-		net_buf_simple_add_le16(foreach->buf,
-					BT_UUID_16(attr->uuid)->val);
+		net_buf_simple_add_le16(foreach->buf, BT_UUID_16(attr->uuid)->val);
 	} else {
-		gatt_attr->type_length = 16U;
-		net_buf_simple_add_mem(foreach->buf,
-				       BT_UUID_128(attr->uuid)->val,
-				       gatt_attr->type_length);
+		net_buf_simple_add_mem(foreach->buf, BT_UUID_128(attr->uuid)->val, uuid_len);
 	}
 
 	foreach->count++;
@@ -2668,10 +2673,11 @@ static uint8_t get_attrs(const void *cmd, uint16_t cmd_len,
 	const struct btp_gatt_get_attributes_cmd *cp = cmd;
 	struct btp_gatt_get_attributes_rp *rp = rsp;
 	struct net_buf_simple *buf = NET_BUF_SIMPLE(BTP_DATA_MAX_SIZE - sizeof(*rp));
-	struct get_attrs_foreach_data foreach;
+	struct get_attrs_foreach_data foreach = { .buf = buf };
 	uint16_t start_handle, end_handle;
 	struct bt_uuid_any search_uuid;
 
+	*rsp_len = 0U;
 	if ((cmd_len < sizeof(*cp)) ||
 	    (cmd_len != sizeof(*cp) + cp->type_length)) {
 		return BTP_STATUS_FAILED;
@@ -2679,8 +2685,11 @@ static uint8_t get_attrs(const void *cmd, uint16_t cmd_len,
 
 	start_handle = sys_le16_to_cpu(cp->start_handle);
 	end_handle = sys_le16_to_cpu(cp->end_handle);
+	if (start_handle < BT_ATT_FIRST_ATTRIBUTE_HANDLE || start_handle > end_handle) {
+		return BTP_STATUS_FAILED;
+	}
 
-	if (cp->type_length) {
+	if (cp->type_length != 0U) {
 		char uuid_str[BT_UUID_STR_LEN];
 
 		if (btp2bt_uuid(cp->type, cp->type_length, &search_uuid.uuid)) {
@@ -2694,16 +2703,13 @@ static uint8_t get_attrs(const void *cmd, uint16_t cmd_len,
 		foreach.uuid = &search_uuid.uuid;
 	} else {
 		LOG_DBG("start 0x%04x end 0x%04x", start_handle, end_handle);
-
-		foreach.uuid = NULL;
 	}
 
 	net_buf_simple_init(buf, 0);
-
-	foreach.buf = buf;
-	foreach.count = 0U;
-
 	bt_gatt_foreach_attr(start_handle, end_handle, get_attrs_rp, &foreach);
+	if (foreach.failed) {
+		return BTP_STATUS_FAILED;
+	}
 
 	(void)memcpy(rp->attrs, buf->data, buf->len);
 	rp->attrs_count = foreach.count;
@@ -2755,8 +2761,7 @@ static uint8_t get_attr_val_rp(const struct bt_gatt_attr *attr, uint16_t handle,
 		net_buf_simple_add(buf, read);
 	} while (read == to_read);
 
-	/* Only tester value attributes store struct gatt_value in user_data. */
-	if (IS_ARRAY_ELEMENT(server_db, attr) && attr->read == read_value) {
+	if (is_value_attr(attr)) {
 		const struct gatt_value *value = attr->user_data;
 
 		if ((rp->att_response == BT_ATT_ERR_SUCCESS) && (value->enc_key_size > 0)) {

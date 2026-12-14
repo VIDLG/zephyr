@@ -1,22 +1,20 @@
 .. SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
 .. SPDX-License-Identifier: Apache-2.0
 
-Tester attribute getter regression
-##################################
+Tester GATT attribute regression
+################################
 
-``main.c`` includes the complete production ``src/btp_gatt.c`` and calls its
-``get_attr_val_rp``. No getter or type predicate is copied into the test.
+``main.c`` includes the complete production ``src/btp_gatt.c`` and exercises
+attribute reads, encryption key size updates and attribute enumeration.
 ``run.py`` extracts the required read helpers and their private PDU structure
 verbatim from ``subsys/bluetooth/host/gatt.c`` into the build directory. The
-real public attribute/CCC types, byte-order helpers, address helpers and
-``lib/net_buf/buf_simple.c`` are used. Source extraction is only compilation
-input, not a source-pattern assertion or an alternative implementation.
+harness uses the production UUID, address, byte-order and net buffer helpers.
 
-Only connection key size, peer identity and characteristic value-handle
-lookup are stubbed. Unexpected CCC writes or tester events abort. The unused
-kernel pool declaration is replaced, and unrelated functions are removed by
-compiler/linker dead stripping. No Bluetooth stack, kernel, transport,
-controller or radio is started.
+The harness substitutes connection key size, peer identity, characteristic
+value-handle lookup, database iteration and debug string formatting. Unexpected
+CCC writes or tester events abort. The unused kernel pool declaration is
+replaced, and unrelated functions are removed by compiler/linker dead stripping.
+No Bluetooth stack, kernel, transport, controller or radio is started.
 
 Coverage
 ********
@@ -36,7 +34,18 @@ Coverage
 * Foreign attributes with the same read callback and a static service remain
   outside tester ownership. Missing readers, authorization, invalid-length
   ATT errors, non-ATT errors, inconsistent nonempty storage and empty values
-  preserve their response semantics. Every response checks a buffer canary.
+  preserve their response semantics. Every value read checks a buffer canary.
+* Setting the minimum encryption key size requires a tester value with encrypted
+  or authenticated permissions. Managed CCC storage remains unchanged.
+* ``GET_ATTRIBUTES`` accepts inclusive, nonzero handle ranges, including a
+  single handle. An empty result succeeds with count zero. UUID filtering
+  precedes capacity checks. An exact fit succeeds. If another matching entry
+  would exceed the BTP payload or count limit, the command returns
+  ``BTP_STATUS_FAILED`` with no partial attribute list. Callers can request
+  smaller, disjoint handle ranges and combine the successful responses.
+
+The sibling ``notification_observation`` suite covers ``SET_VALUE`` during an
+outstanding indication, including the interval between completion and destruction.
 
 This does not test hostile callbacks that write beyond their supplied buffer
 or return an oversized positive count. Such callbacks violate the read API;
@@ -67,7 +76,7 @@ uses the existing Apple host compiler and Mach-O dead stripping, not Zephyr
 simulation. The normal Ztest build cannot run on macOS: its ELF iterable
 sections and GNU linker script are unsupported by the Mach-O compiler/linker.
 The standalone entry avoids only that test-runner machinery, not production
-getter code. The Linux Ztest entry must be validated separately on Linux.
+GATT handler code. The Linux Ztest entry must be validated separately on Linux.
 
 ``--sanitize`` enables AddressSanitizer and UndefinedBehaviorSanitizer when
 supported by the existing host compiler. ``--tester-source <file>`` selects

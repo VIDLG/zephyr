@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Compile the tester getter with unit_testing headers, without an ELF Ztest runner."""
+"""Compile the tester GATT handlers with unit_testing headers on the host."""
 
 import argparse
 import json
@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 def extract_helpers(output: Path) -> None:
-    """Write only the production GATT read helpers needed by main.c, verbatim."""
+    """Build the production UUID implementation and the required GATT read helpers."""
     zephyr = Path(__file__).resolve().parents[4]
     source = (zephyr / "subsys/bluetooth/host/gatt.c").read_text(encoding="utf-8")
     declarations = [
@@ -30,10 +30,12 @@ def extract_helpers(output: Path) -> None:
         begin = source.index(start)
         finish = source.index(end, begin) + len(end)
         pieces.append(source[begin:finish])
+    uuid_source = zephyr / "subsys/bluetooth/host/uuid.c"
     prefix = (
         "#include <zephyr/bluetooth/gatt.h>\n"
         "#include <zephyr/logging/log.h>\n"
         "#include <zephyr/sys/byteorder.h>\n"
+        f'#include "{uuid_source}"\n'
         "bool bt_conn_is_peer_addr_le(const struct bt_conn *, uint8_t, const bt_addr_le_t *);\n"
         "LOG_MODULE_REGISTER(tester_gatt_read_helpers, 0);\n\n"
     )

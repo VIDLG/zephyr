@@ -6,8 +6,10 @@
 #include <stdlib.h>
 #include <zephyr/ztest.h>
 #include <zephyr/net_buf.h>
+#include <zephyr/bluetooth/uuid.h>
 
-/* The getter needs no kernel pool. Keep the unrelated server code compilable. */
+/* Logging is disabled. Avoid linking the kernel formatter for debug strings. */
+#define bt_uuid_to_str(_uuid, _str, _len) ((_str)[0] = '\0')
 #undef NET_BUF_POOL_DEFINE
 #define NET_BUF_POOL_DEFINE(name, ...) static struct net_buf_pool name
 
@@ -80,6 +82,21 @@ void tester_event(uint8_t service, uint8_t opcode, const void *data, size_t len)
 	abort();
 }
 
+void bt_gatt_foreach_attr_type(uint16_t start, uint16_t end, const struct bt_uuid *filter,
+			       const void *attr_data, uint16_t num_matches,
+			       bt_gatt_attr_func_t func, void *user_data)
+{
+	CHECK(filter == NULL && attr_data == NULL && num_matches == 0U);
+	for (size_t i = 0U; i < attr_count; i++) {
+		uint16_t handle = server_db[i].handle;
+
+		if (IN_RANGE(handle, start, end) &&
+		    func(&server_db[i], handle, user_data) == BT_GATT_ITER_STOP) {
+			break;
+		}
+	}
+}
+
 static void check_get(const struct bt_gatt_attr *attr, struct bt_conn *conn,
 		      uint8_t status, const uint8_t *value, uint16_t len)
 {
@@ -140,6 +157,8 @@ static void test_declarations(void)
 static void test_ccc(void)
 {
 	struct bt_gatt_ccc_managed_user_data managed = { 0 };
+	uint8_t saved[sizeof(managed)];
+	struct btp_gatt_set_enc_key_size_cmd cmd = { .key_size = 7U };
 	struct bt_conn conn = { .peer = { .type = BT_ADDR_LE_RANDOM,
 		.a.val = { 1, 2, 3, 4, 5, 0xc6 } } };
 	struct bt_conn other = { .peer = { .type = BT_ADDR_LE_RANDOM,
@@ -162,6 +181,10 @@ static void test_ccc(void)
 	check_get(&server_db[3], &conn, BT_ATT_ERR_SUCCESS, notify, sizeof(notify));
 	check_get(&server_db[3], &other, BT_ATT_ERR_SUCCESS, disabled, sizeof(disabled));
 	server_db[3].perm |= GATT_PERM_ENC_READ_MASK | GATT_PERM_ENC_WRITE_MASK;
+	attr_count = 4U;
+	memcpy(saved, &managed, sizeof(saved));
+	CHECK(set_enc_key_size(&cmd, sizeof(cmd), NULL, NULL) == BTP_STATUS_FAILED);
+	CHECK(memcmp(saved, &managed, sizeof(saved)) == 0);
 	check_get(&server_db[3], &conn, BT_ATT_ERR_SUCCESS, notify, sizeof(notify));
 	managed.cfg[1].value = BT_GATT_CCC_INDICATE;
 	check_get(&server_db[3], &conn, BT_ATT_ERR_SUCCESS, indicate, sizeof(indicate));
@@ -233,6 +256,9 @@ static void test_foreign_and_errors(void)
 		BT_UUID_GATT_CUD, BT_GATT_PERM_READ, read_value, NULL, &value);
 	struct bt_conn conn = { 0 };
 	const uint8_t service_bytes[] = { 0x0f, 0x18 };
+	struct btp_gatt_set_enc_key_size_cmd cmd = {
+		.attr_id = sys_cpu_to_le16(42U), .key_size = 7U,
+	};
 
 	test_name = "foreign ownership and read errors";
 	check_get(&static_service, NULL, BT_ATT_ERR_SUCCESS, service_bytes, sizeof(service_bytes));
@@ -257,6 +283,58 @@ static void test_foreign_and_errors(void)
 	value.enc_key_size = 0U;
 	value.len = 0U;
 	check_get(&server_db[4], NULL, BT_ATT_ERR_SUCCESS, NULL, 0);
+
+	foreign.perm |= BT_GATT_PERM_WRITE_ENCRYPT;
+	foreign.write = write_value;
+	CHECK(set_attr_enc_key_size(&foreign, cmd.key_size) == -EINVAL && value.enc_key_size == 0U);
+	server_db[4] = foreign;
+	server_db[4].handle = 42U;
+	attr_count = 5U;
+	CHECK(set_enc_key_size(&cmd, sizeof(cmd), NULL, NULL) == BTP_STATUS_SUCCESS);
+	CHECK(value.enc_key_size == cmd.key_size);
+}
+
+static void test_get_attributes(void)
+{
+	struct btp_gatt_get_attributes_cmd cmd = {
+		.start_handle = sys_cpu_to_le16(1U),
+		.end_handle = sys_cpu_to_le16(53U),
+	};
+	const uint8_t filtered[] = { 1U, 0U, 0xff, 0xff, 2U, 0x0f, 0x18 };
+	uint8_t rsp[BTP_DATA_MAX_SIZE];
+	uint16_t len = 0U;
+
+	test_name = "get attributes range and response capacity";
+	/* Fifty 128-bit and three 16-bit entries fill the response exactly. */
+	attr_count = 54U;
+	for (size_t i = 0U; i < attr_count; i++) {
+		server_db[i] = (struct bt_gatt_attr){
+			.handle = i + 1U,
+			.uuid = i < 50U ? &test_uuid.uuid : &static_uuid.uuid,
+			.perm = BT_GATT_PERM_READ,
+		};
+	}
+	CHECK(get_attrs(&cmd, sizeof(cmd), rsp, &len) == BTP_STATUS_SUCCESS);
+	CHECK(len == sizeof(rsp) && rsp[0] == 53U);
+	CHECK(sys_get_le16(&rsp[1]) == 1U && rsp[4] == BT_UUID_SIZE_128);
+	CHECK(memcmp(&rsp[5], test_uuid.val, sizeof(test_uuid.val)) == 0);
+	cmd.end_handle = sys_cpu_to_le16(BT_ATT_LAST_ATTRIBUTE_HANDLE);
+	CHECK(get_attrs(&cmd, sizeof(cmd), rsp, &len) == BTP_STATUS_FAILED && len == 0U);
+	CHECK(get_attrs(filtered, sizeof(filtered), rsp, &len) == BTP_STATUS_SUCCESS);
+	CHECK(rsp[0] == 4U && sys_get_le16(&rsp[1]) == 51U);
+
+	cmd.start_handle = sys_cpu_to_le16(54U);
+	cmd.end_handle = cmd.start_handle;
+	CHECK(get_attrs(&cmd, sizeof(cmd), rsp, &len) == BTP_STATUS_SUCCESS);
+	CHECK(len == 7U && rsp[0] == 1U && sys_get_le16(&rsp[1]) == 54U);
+	cmd.start_handle = sys_cpu_to_le16(55U);
+	CHECK(get_attrs(&cmd, sizeof(cmd), rsp, &len) == BTP_STATUS_FAILED);
+	cmd.start_handle = sys_cpu_to_le16(BT_ATT_LAST_ATTRIBUTE_HANDLE);
+	cmd.end_handle = cmd.start_handle;
+	CHECK(get_attrs(&cmd, sizeof(cmd), rsp, &len) == BTP_STATUS_SUCCESS);
+	CHECK(len == 1U && rsp[0] == 0U);
+	cmd.start_handle = 0U;
+	CHECK(get_attrs(&cmd, sizeof(cmd), rsp, &len) == BTP_STATUS_FAILED);
 }
 
 static void run_tests(void)
@@ -265,6 +343,7 @@ static void run_tests(void)
 	test_ccc();
 	test_values();
 	test_foreign_and_errors();
+	test_get_attributes();
 }
 
 #ifdef GETTER_STANDALONE
