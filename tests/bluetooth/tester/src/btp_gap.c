@@ -56,7 +56,7 @@ struct bt_conn_auth_cb cb;
 static uint8_t oob_legacy_tk[16] = { 0 };
 
 /*
- * Advertising lifecycle (BleHub fixture control).
+ * Advertising lifecycle (fixture control).
  *
  * BTP models advertising as a one-shot command: `start advertising` starts one window, a
  * connection clears the ADVERTISING setting, and `stop advertising` stops it. That is the
@@ -79,8 +79,15 @@ static uint8_t oob_legacy_tk[16] = { 0 };
  */
 #define GAP_ADV_POLICY_ONE_SHOT   0U
 #define GAP_ADV_POLICY_PERSISTENT 1U
-/* Legacy advertising and scan response data are each limited to 31 bytes. */
+/* Legacy advertising and scan response data are each limited to 31 bytes;
+ * extended advertising can carry larger payloads up to 251 bytes.
+ */
 #define GAP_ADV_LEGACY_DATA_MAX   31U
+#if defined(CONFIG_BT_EXT_ADV)
+#define GAP_ADV_CACHE_DATA_MAX    251U
+#else
+#define GAP_ADV_CACHE_DATA_MAX    GAP_ADV_LEGACY_DATA_MAX
+#endif
 #define GAP_ADV_DATA_ITEMS_MAX    10U
 
 static uint8_t gap_adv_policy = GAP_ADV_POLICY_ONE_SHOT;
@@ -92,8 +99,8 @@ static int8_t gap_adv_last_resume_error;
 static struct bt_le_adv_param gap_adv_param_cache;
 static struct bt_data gap_adv_ad_cache[GAP_ADV_DATA_ITEMS_MAX];
 static struct bt_data gap_adv_sd_cache[GAP_ADV_DATA_ITEMS_MAX];
-static uint8_t gap_adv_ad_data[GAP_ADV_LEGACY_DATA_MAX];
-static uint8_t gap_adv_sd_data[GAP_ADV_LEGACY_DATA_MAX];
+static uint8_t gap_adv_ad_data[GAP_ADV_CACHE_DATA_MAX];
+static uint8_t gap_adv_sd_data[GAP_ADV_CACHE_DATA_MAX];
 static uint8_t gap_adv_ad_len;
 static uint8_t gap_adv_sd_len;
 static uint8_t gap_adv_own_addr_type;
@@ -902,9 +909,11 @@ int tester_gap_create_adv_instance(struct bt_le_adv_param *param,
 static struct bt_le_ext_adv *gap_ext_adv;
 
 /* Copy advertising data out of the (reused) BTP command buffer so a later resume can
- * advertise the same payload. Legacy data is limited to 31 bytes per set. */
+ * advertise the same payload. Legacy data is limited to 31 bytes per set; extended
+ * advertising uses up to GAP_ADV_CACHE_DATA_MAX bytes.
+ */
 static bool gap_adv_cache_data(struct bt_data *items, uint8_t *bytes, uint8_t *total,
-			       const struct bt_data *source, uint8_t count)
+			       const struct bt_data *source, uint8_t count, size_t max_bytes)
 {
 	size_t used = 0U;
 
@@ -915,7 +924,7 @@ static bool gap_adv_cache_data(struct bt_data *items, uint8_t *bytes, uint8_t *t
 	for (uint8_t i = 0U; i < count; i++) {
 		size_t length = source[i].data_len;
 
-		if (length > (GAP_ADV_LEGACY_DATA_MAX - used)) {
+		if (length > (max_bytes - used)) {
 			return false;
 		}
 
@@ -940,9 +949,12 @@ static bool gap_adv_cache(const struct bt_le_adv_param *param, uint8_t own_addr_
 {
 	uint8_t ad_bytes = 0U;
 	uint8_t sd_bytes = 0U;
+	size_t max_bytes = extended ? GAP_ADV_CACHE_DATA_MAX : GAP_ADV_LEGACY_DATA_MAX;
 
-	if (!gap_adv_cache_data(gap_adv_ad_cache, gap_adv_ad_data, &ad_bytes, ad, ad_len) ||
-	    !gap_adv_cache_data(gap_adv_sd_cache, gap_adv_sd_data, &sd_bytes, sd, sd_len)) {
+	if (!gap_adv_cache_data(gap_adv_ad_cache, gap_adv_ad_data, &ad_bytes, ad, ad_len,
+				max_bytes) ||
+	    !gap_adv_cache_data(gap_adv_sd_cache, gap_adv_sd_data, &sd_bytes, sd, sd_len,
+				max_bytes)) {
 		gap_adv_ad_len = 0U;
 		gap_adv_sd_len = 0U;
 		gap_adv_ext_cache = false;
@@ -975,13 +987,13 @@ static int gap_adv_resume(void)
 	/* A resume runs in the disconnect callback, where the controller may still report the
 	 * advertising set as active; clearing it first turns that into a fresh start instead of
 	 * -EALREADY. Errors from the stop are expected when nothing is advertising. */
-	if (gap_adv_ext_cache) {
+	if (IS_ENABLED(CONFIG_BT_EXT_ADV) && gap_adv_ext_cache) {
 		(void)bt_le_ext_adv_stop(gap_ext_adv);
 	} else {
 		(void)bt_le_adv_stop();
 	}
 
-	if (gap_adv_ext_cache) {
+	if (IS_ENABLED(CONFIG_BT_EXT_ADV) && gap_adv_ext_cache) {
 		err = tester_gap_create_adv_instance(&param, gap_adv_own_addr_type,
 						     gap_adv_ad_cache, gap_adv_ad_len,
 						     gap_adv_sd_len ? gap_adv_sd_cache : NULL,
@@ -1208,7 +1220,6 @@ static uint8_t stop_advertising(const void *cmd, uint16_t cmd_len,
 	}
 
 	if (err < 0) {
-		tester_rsp(BTP_SERVICE_ID_GAP, BTP_GAP_STOP_ADVERTISING, BTP_STATUS_FAILED);
 		LOG_ERR("Failed to stop advertising: %d", err);
 		return BTP_STATUS_FAILED;
 	}
@@ -1462,6 +1473,8 @@ static uint8_t set_le_discovery_params(const void *cmd, uint16_t cmd_len, void *
 
 	if ((cp->phy & BTP_GAP_PHY_LE_CODED) != 0) {
 		scan_param.options |= BT_LE_SCAN_OPT_CODED;
+	} else {
+		scan_param.options &= ~BT_LE_SCAN_OPT_CODED;
 	}
 
 	return BTP_STATUS_SUCCESS;
@@ -1477,12 +1490,16 @@ static uint8_t start_discovery(const void *cmd, uint16_t cmd_len,
 		return br_start_discovery(cp);
 	}
 
-	if (cp->flags & BTP_GAP_DISCOVERY_FLAG_LE_ACTIVE_SCAN) {
+	if ((cp->flags & BTP_GAP_DISCOVERY_FLAG_LE_ACTIVE_SCAN) != 0U) {
 		scan_param.type = BT_LE_SCAN_TYPE_ACTIVE;
+	} else {
+		scan_param.type = BT_LE_SCAN_TYPE_PASSIVE;
 	}
 
-	if (cp->flags & BTP_GAP_DISCOVERY_FLAG_USE_FILTER_LIST) {
+	if ((cp->flags & BTP_GAP_DISCOVERY_FLAG_USE_FILTER_LIST) != 0U) {
 		scan_param.options |= BT_LE_SCAN_OPT_FILTER_ACCEPT_LIST;
+	} else {
+		scan_param.options &= ~BT_LE_SCAN_OPT_FILTER_ACCEPT_LIST;
 	}
 
 	if (bt_le_scan_start(&scan_param, device_found) < 0) {
@@ -1884,8 +1901,9 @@ static uint8_t pair_v2(const void *cmd, uint16_t cmd_len, void *rsp, uint16_t *r
 	bt_security_t level;
 	int err;
 
-	/* TODO: Only supports mode 4 */
-	if ((cp->mode != BTP_GAP_PAIR_V2_MODE_4) && (cp->mode != BTP_GAP_PAIR_V2_MODE_ANY)) {
+	if ((cp->mode != BTP_GAP_PAIR_V2_MODE_1) &&
+	    (cp->mode != BTP_GAP_PAIR_V2_MODE_4) &&
+	    (cp->mode != BTP_GAP_PAIR_V2_MODE_ANY)) {
 		LOG_WRN("Unsupported mode %d", cp->mode);
 		return BTP_STATUS_FAILED;
 	}
@@ -3268,6 +3286,8 @@ static uint8_t send_subrate_request(const void *cmd, uint16_t cmd_len, void *rsp
 	};
 
 	int err = bt_conn_le_subrate_request(conn, &param);
+
+	bt_conn_unref(conn);
 
 	if (err != 0) {
 		LOG_ERR("Failed to send subrate request: %d", err);

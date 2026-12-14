@@ -11,6 +11,24 @@
 #undef NET_BUF_POOL_DEFINE
 #define NET_BUF_POOL_DEFINE(name, ...) static struct net_buf_pool name
 
+#ifdef GETTER_STANDALONE
+#undef K_MUTEX_DEFINE
+#define K_MUTEX_DEFINE(name) struct k_mutex name
+static inline int getter_mutex_lock(struct k_mutex *m, k_timeout_t t)
+{
+	ARG_UNUSED(m);
+	ARG_UNUSED(t);
+	return 0;
+}
+static inline int getter_mutex_unlock(struct k_mutex *m)
+{
+	ARG_UNUSED(m);
+	return 0;
+}
+#define k_mutex_lock getter_mutex_lock
+#define k_mutex_unlock getter_mutex_unlock
+#endif
+
 #ifndef TESTER_GATT_SOURCE
 #define TESTER_GATT_SOURCE "../src/btp_gatt.c"
 #endif

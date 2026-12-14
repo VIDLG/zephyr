@@ -64,7 +64,7 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME, CONFIG_BTTESTER_LOG_LEVEL);
 #define SERVER_MAX_SERVICES		10
 #define SERVER_MAX_ATTRIBUTES		50
 #define SERVER_BUF_SIZE			2048
-#define MAX_CCC_COUNT			2
+#define MAX_CCC_COUNT			8
 
 /* bt_gatt_attr_next cannot be used on non-registered services */
 #define NEXT_DB_ATTR(attr) (attr + 1)
@@ -408,6 +408,7 @@ static ssize_t read_value(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			  void *buf, uint16_t len, uint16_t offset)
 {
 	const struct gatt_value *value = attr->user_data;
+	ssize_t ret;
 
 	if (tester_test_bit(value->flags, GATT_VALUE_READ_AUTHOR_FLAG)) {
 		return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
@@ -416,20 +417,37 @@ static ssize_t read_value(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 	    value->enc_key_size > bt_conn_enc_key_size(conn)) {
 		return BT_GATT_ERR(BT_ATT_ERR_ENCRYPTION_KEY_SIZE);
 	}
-	return bt_gatt_attr_read(conn, attr, buf, len, offset, value->data, value->len);
+
+	k_mutex_lock(&gatt_value_lock, K_FOREVER);
+	ret = bt_gatt_attr_read(conn, attr, buf, len, offset, value->data, value->len);
+	k_mutex_unlock(&gatt_value_lock);
+
+	return ret;
 }
+
+static K_MUTEX_DEFINE(gatt_ev_lock);
+static uint8_t gatt_ev_buf[BT_ATT_MAX_ATTRIBUTE_LEN +
+			   sizeof(struct btp_gatt_attr_value_changed_ev)];
 
 static void attr_value_changed_ev(uint16_t handle, const uint8_t *value, uint16_t len)
 {
-	uint8_t buf[len + sizeof(struct btp_gatt_attr_value_changed_ev)];
-	struct btp_gatt_attr_value_changed_ev *ev = (void *) buf;
+	struct btp_gatt_attr_value_changed_ev *ev;
 
+	if (len > BT_ATT_MAX_ATTRIBUTE_LEN) {
+		return;
+	}
+
+	k_mutex_lock(&gatt_ev_lock, K_FOREVER);
+	ev = (void *)gatt_ev_buf;
 	ev->handle = sys_cpu_to_le16(handle);
 	ev->data_length = sys_cpu_to_le16(len);
-	memcpy(ev->data, value, len);
+	if (len > 0U) {
+		memcpy(ev->data, value, len);
+	}
 
 	tester_event(BTP_SERVICE_ID_GATT, BTP_GATT_EV_ATTR_VALUE_CHANGED,
-		    buf, sizeof(buf));
+		     gatt_ev_buf, sizeof(*ev) + len);
+	k_mutex_unlock(&gatt_ev_lock);
 }
 
 static ssize_t write_value(struct bt_conn *conn,
@@ -486,9 +504,7 @@ static ssize_t write_value(struct bt_conn *conn,
 	/* Maximum attribute value size is 512 bytes */
 	__ASSERT_NO_MSG(value->len <= BT_ATT_MAX_ATTRIBUTE_LEN);
 
-	if (value->len > 0U) {
-		attr_value_changed_ev(attr->handle, value->data, value->len);
-	}
+	attr_value_changed_ev(attr->handle, value->data, value->len);
 
 	return len;
 }
@@ -602,8 +618,10 @@ static int alloc_characteristic(struct add_characteristic *ch)
 					sizeof(value));
 	if (!attr_value) {
 		server_buf_pull(sizeof(*chrc_data));
-		/* Characteristic attribute uuid has constant length */
-		server_buf_pull(sizeof(uint16_t));
+		/* Characteristic declaration UUID is a 16-bit bt_uuid_16 */
+		server_buf_pull(sizeof(struct bt_uuid_16));
+		attr_count--;
+		svc_attr_count--;
 		return -EINVAL;
 	}
 
@@ -666,15 +684,12 @@ static void ccc_cfg_changed(const struct bt_gatt_attr *attr, uint16_t value)
 	}
 }
 
-static struct bt_gatt_attr ccc = BT_GATT_CCC(ccc_cfg_changed,
-					     BT_GATT_PERM_READ |
-					     BT_GATT_PERM_WRITE);
-
-static struct bt_gatt_attr *add_ccc(struct bt_gatt_attr *attr)
+static struct bt_gatt_attr *add_ccc(struct bt_gatt_attr *attr, uint8_t permissions)
 {
 	struct bt_gatt_attr *attr_desc;
 	struct bt_gatt_chrc *chrc = attr->user_data;
 	struct gatt_value *value = NEXT_DB_ATTR(attr)->user_data;
+	uint8_t ccc_perm;
 	int i;
 
 	/* Fail if another CCC already exist for this characteristic */
@@ -688,19 +703,31 @@ static struct bt_gatt_attr *add_ccc(struct bt_gatt_attr *attr)
 		return NULL;
 	}
 
+	/* Ensure tracking slot exists before mutating the GATT database */
+	i = ccc_find_by_ccc(NULL);
+	if (i < 0) {
+		LOG_ERR("CCC tracking table full (max %u)", MAX_CCC_COUNT);
+		return NULL;
+	}
+
+	ccc_perm = permissions & (BT_GATT_PERM_READ | BT_GATT_PERM_WRITE |
+				  GATT_PERM_ENC_READ_MASK | GATT_PERM_ENC_WRITE_MASK);
+	if (ccc_perm == 0U) {
+		ccc_perm = BT_GATT_PERM_READ | BT_GATT_PERM_WRITE;
+	}
+
 	/* Add CCC descriptor to GATT database */
 	/* Each descriptor owns its managed peer configuration, not a shared template. */
-		attr_desc = gatt_db_add(&ccc, sizeof(struct bt_gatt_ccc_managed_user_data));
+	struct bt_gatt_attr ccc_template = BT_GATT_CCC(ccc_cfg_changed, ccc_perm);
+
+	attr_desc = gatt_db_add(&ccc_template, sizeof(struct bt_gatt_ccc_managed_user_data));
 	if (!attr_desc) {
 		return NULL;
 	}
 
-	i = ccc_find_by_ccc(NULL);
-	if (i >= 0) {
-		ccc_values[i].attr = attr;
-		ccc_values[i].ccc = attr_desc;
-		ccc_values[i].value = 0;
-	}
+	ccc_values[i].attr = attr;
+	ccc_values[i].ccc = attr_desc;
+	ccc_values[i].value = 0;
 
 	tester_set_bit(value->flags, GATT_VALUE_CCC_FLAG);
 	ccc_added = true;
@@ -740,7 +767,7 @@ static int alloc_descriptor(struct bt_gatt_attr *attr,
 	if (!bt_uuid_cmp(d->uuid, BT_UUID_GATT_CEP)) {
 		attr_desc = add_cep(attr);
 	} else if (!bt_uuid_cmp(d->uuid, BT_UUID_GATT_CCC)) {
-		attr_desc = add_ccc(attr);
+		attr_desc = add_ccc(attr, d->permissions);
 	} else {
 		(void)memset(&value, 0, sizeof(value));
 
@@ -938,10 +965,12 @@ struct set_value {
 };
 
 struct bt_gatt_indicate_params indicate_params;
+static atomic_t indicate_in_flight;
 
 static void indicate_cb(struct bt_conn *conn,
 			struct bt_gatt_indicate_params *params, uint8_t err)
 {
+	atomic_clear(&indicate_in_flight);
 	if (err != 0U) {
 		LOG_ERR("Indication fail");
 	} else {
@@ -1083,16 +1112,23 @@ static uint8_t alloc_value(struct bt_gatt_attr *attr, struct set_value *data)
 			err = get_single_subscriber(attr, BT_GATT_CCC_INDICATE, &conn,
 						    &subscriber_count);
 			if (!err) {
-				indicate_params.attr = attr;
-				indicate_params.data = value->data;
-				indicate_params.len = value->len;
-				indicate_params.func = indicate_cb;
-				indicate_params.destroy = NULL;
+				if (!atomic_cas(&indicate_in_flight, 0, 1)) {
+					err = -EBUSY;
+				} else {
+					indicate_params.attr = attr;
+					indicate_params.data = value->data;
+					indicate_params.len = value->len;
+					indicate_params.func = indicate_cb;
+					indicate_params.destroy = NULL;
 #if defined(CONFIG_BT_EATT)
-				indicate_params.chan_opt = BT_ATT_CHAN_OPT_NONE;
+					indicate_params.chan_opt = BT_ATT_CHAN_OPT_NONE;
 #endif
 
-				err = bt_gatt_indicate(conn, &indicate_params);
+					err = bt_gatt_indicate(conn, &indicate_params);
+					if (err != 0) {
+						atomic_clear(&indicate_in_flight);
+					}
+				}
 			}
 		} else {
 			err = -EINVAL;
@@ -1138,6 +1174,9 @@ static uint8_t set_value(const void *cmd, uint16_t cmd_len,
 	cmd_data.len = sys_le16_to_cpu(cp->len);
 
 	if (attr_handle == 0) {
+		if (attr_count == 0U) {
+			return BTP_STATUS_FAILED;
+		}
 		status = alloc_value(LAST_DB_ATTR, &cmd_data);
 	} else {
 		struct bt_gatt_attr *attr = NULL;
@@ -1221,12 +1260,27 @@ static uint8_t set_enc_key_size(const void *cmd, uint16_t cmd_len,
 
 	attr_id = sys_le16_to_cpu(cp->attr_id);
 
+	if (attr_count == 0U) {
+		return BTP_STATUS_FAILED;
+	}
+
 	if (!attr_id) {
 		ret = set_attr_enc_key_size(LAST_DB_ATTR, cp->key_size);
 	} else {
-		/* set value of local attr, corrected by pre set attr handles */
-		ret = set_attr_enc_key_size(&server_db[attr_id -
-					    server_db[0].handle], cp->key_size);
+		struct bt_gatt_attr *attr = NULL;
+
+		for (uint16_t i = 0U; i < attr_count; i++) {
+			if (server_db[i].handle == attr_id) {
+				attr = &server_db[i];
+				break;
+			}
+		}
+
+		if (attr == NULL) {
+			return BTP_STATUS_FAILED;
+		}
+
+		ret = set_attr_enc_key_size(attr, cp->key_size);
 	}
 
 	if (ret) {
@@ -2370,7 +2424,6 @@ static uint8_t notify_mult(const void *cmd, uint16_t cmd_len,
 	const size_t min_cnt = 1U;
 	uint16_t cnt;
 	int err = 0;
-	uint16_t server_db_start_handle = server_db[0].handle;
 
 	if ((cmd_len < sizeof(*cp)) ||
 	    (cmd_len != sizeof(*cp) + (sys_le16_to_cpu(cp->cnt) * sizeof(cp->attr_id[0])))) {
@@ -2389,17 +2442,22 @@ static uint8_t notify_mult(const void *cmd, uint16_t cmd_len,
 	(void)memset(params, 0, sizeof(params));
 
 	for (uint16_t i = 0U; i < cnt; i++) {
-		const struct bt_gatt_attr *attr;
+		const struct bt_gatt_attr *attr = NULL;
 		const struct gatt_value *value;
 		uint16_t handle = sys_le16_to_cpu(cp->attr_id[i]);
 
-		if (!IN_RANGE(handle, server_db_start_handle,
-			      server_db_start_handle + attr_count)) {
-			LOG_ERR("ATT handle %u not in server DB range", handle);
+		for (uint16_t k = 0U; k < attr_count; k++) {
+			if (server_db[k].handle == handle) {
+				attr = &server_db[k];
+				break;
+			}
+		}
+
+		if (attr == NULL || attr->read != read_value || attr->user_data == NULL) {
+			LOG_ERR("ATT handle %u not a valid value attribute in server DB", handle);
 			return BTP_STATUS_FAILED;
 		}
 
-		attr = &server_db[handle - server_db_start_handle];
 		value = attr->user_data;
 
 		params[i].uuid = 0;
@@ -2502,6 +2560,7 @@ static uint8_t reset_server(const void *cmd, uint16_t cmd_len, void *rsp,
 	memset(server_svcs, 0, sizeof(server_svcs));
 	memset(server_db, 0, sizeof(server_db));
 	memset(ccc_values, 0, sizeof(ccc_values));
+	atomic_clear(&indicate_in_flight);
 	attr_count = 0U;
 	svc_attr_count = 0U;
 	svc_count = 0U;
@@ -2538,6 +2597,19 @@ static uint8_t remove_by_handle_from_db(const void *cmd, uint16_t cmd_len, void 
 					LOG_DBG("Service [%d] unregistered", i);
 				}
 
+				for (size_t k = 0U; k < ARRAY_SIZE(ccc_values); k++) {
+					const struct bt_gatt_attr *start = server_svcs[i].attrs;
+					const struct bt_gatt_attr *end =
+						start + server_svcs[i].attr_count;
+
+					if ((ccc_values[k].attr >= start &&
+					     ccc_values[k].attr < end) ||
+					    (ccc_values[k].ccc >= start &&
+					     ccc_values[k].ccc < end)) {
+						memset(&ccc_values[k], 0, sizeof(ccc_values[k]));
+					}
+				}
+
 				return BTP_STATUS_SUCCESS;
 			}
 		}
@@ -2561,6 +2633,13 @@ static uint8_t get_attrs_rp(const struct bt_gatt_attr *attr, uint16_t handle,
 	if (foreach->uuid && bt_uuid_cmp(foreach->uuid, attr->uuid)) {
 
 		return BT_GATT_ITER_CONTINUE;
+	}
+
+	size_t uuid_len = (attr->uuid->type == BT_UUID_TYPE_16) ? 2U : 16U;
+
+	if (net_buf_simple_tailroom(foreach->buf) < (sizeof(*gatt_attr) + uuid_len)) {
+		LOG_WRN("Truncating get_attrs response at %u entries", foreach->count);
+		return BT_GATT_ITER_STOP;
 	}
 
 	gatt_attr = net_buf_simple_add(foreach->buf, sizeof(*gatt_attr));

@@ -87,9 +87,9 @@ static uint8_t supported_services(const void *cmd, uint16_t cmd_len,
 #if defined(CONFIG_BT_PACS)
 	tester_set_bit(rp->data, BTP_SERVICE_ID_PACS);
 #endif /* CONFIG_BT_PACS */
-#if defined(CONFIG_BT_AICS)
-	tester_set_bit(rp->data, BTP_SERVICE_ID_AICS);
-#endif /* CONFIG_BT_AICS */
+#if defined(CONFIG_BT_ASCS)
+	tester_set_bit(rp->data, BTP_SERVICE_ID_ASCS);
+#endif /* CONFIG_BT_ASCS */
 #if BAP_SUPPORTED
 	tester_set_bit(rp->data, BTP_SERVICE_ID_BAP);
 #endif /* BAP_SUPPORTED */
@@ -489,7 +489,7 @@ static uint8_t unregister_service(const void *cmd, uint16_t cmd_len,
 		atomic_clear_bit(registered_services, cp->id);
 	}
 
-	return BTP_STATUS_FAILED;
+	return status;
 }
 
 static const struct btp_handler handlers[] = {
