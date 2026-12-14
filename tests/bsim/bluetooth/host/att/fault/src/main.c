@@ -177,7 +177,8 @@ static uint16_t status(uint8_t *rsp)
 
 	memcpy(cmd + 1U, ticket, sizeof(ticket));
 	len = control(0x15U, cmd, sizeof(cmd), rsp);
-	TEST_ASSERT(rsp[1] == 0U && len >= 102U && len <= 162U, "Invalid STATUS");
+	TEST_ASSERT(rsp[1] == 0U && len >= 102U && len <= BT_ATT_FAULT_STATUS_MAX,
+		    "Invalid STATUS");
 	return len;
 }
 
@@ -198,9 +199,9 @@ static void wait_phase(uint8_t phase, uint8_t *rsp)
 static void arm(uint8_t operation, uint16_t requested)
 {
 	uint8_t version = 2U;
-	uint8_t limits[162];
+	uint8_t limits[BT_ATT_FAULT_STATUS_MAX];
 	uint8_t cmd[104] = {2U};
-	uint8_t rsp[162];
+	uint8_t rsp[BT_ATT_FAULT_STATUS_MAX];
 	uint16_t len = 62U;
 
 	TEST_ASSERT(control(0x10U, &version, 1U, limits) == 61U && limits[1] == 0U,
@@ -246,7 +247,7 @@ static void arm(uint8_t operation, uint16_t requested)
 static void resolve(uint8_t decision)
 {
 	uint8_t cmd[57] = {2U};
-	uint8_t rsp[162];
+	uint8_t rsp[BT_ATT_FAULT_STATUS_MAX];
 
 	memcpy(cmd + 1U, ticket, sizeof(ticket));
 	cmd[56] = decision;
@@ -297,7 +298,7 @@ static const struct {
 
 static void peripheral(void)
 {
-	uint8_t rsp[162];
+	uint8_t rsp[BT_ATT_FAULT_STATUS_MAX];
 
 	TEST_START("Real ATT fault paths");
 	TEST_ASSERT(bk_sync_init() == 0, "Backchannel init failed");
@@ -368,7 +369,8 @@ static void peripheral(void)
 			size_t offset = 75U;
 
 			for (size_t j = 0U; j < 3U; j++) {
-				TEST_ASSERT(rsp[offset] <= 20U, "Unbounded value receipt");
+				TEST_ASSERT(rsp[offset] <= BT_ATT_FAULT_VALUE_MAX,
+					    "Unbounded value receipt");
 				offset += 1U + rsp[offset];
 			}
 			TEST_ASSERT(offset + 24U == length, "Trailing STATUS bytes");

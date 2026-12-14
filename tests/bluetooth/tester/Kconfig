@@ -16,12 +16,12 @@ config BTTESTER_BTP_CMD_THREAD_STACK_SIZE
 	  Stack size in byte used by the BTP CMD thread.
 
 config BTTESTER_ATT_FAULT
-	bool "BleHub nonblocking ATT fault controls"
+	bool "Nonblocking ATT fault controls"
 	depends on BT_MAX_CONN = 1
 	depends on !BT_EATT
 	select BT_TESTING
 	select BT_TESTING_ATT_FAULT
-	select BTTESTER_BLEHUB_ATTESTATION
+	select BTTESTER_FIXTURE_ATTESTATION
 	default n
 	help
 	  Enable forward-only version 2 READ, response-write and managed CCC
@@ -46,117 +46,117 @@ config BTTESTER_L2CAP_DATA_POOL_COUNT
 	help
 	  Data pool count of L2CAP service.
 
-menuconfig BTTESTER_BLEHUB_ATTESTATION
-	bool "BleHub fixture image attestation"
+menuconfig BTTESTER_FIXTURE_ATTESTATION
+	bool "Fixture image attestation"
 	default n
 	help
-	  Enable the read-only BleHub vendor command that reports the
+	  Enable the read-only fixture vendor command that reports the
 	  immutable identity and capabilities of this Tester image.
 
-if BTTESTER_BLEHUB_ATTESTATION
+if BTTESTER_FIXTURE_ATTESTATION
 
-config BTTESTER_BLEHUB_IMAGE_ID
-	string "BleHub fixture image ID"
+config BTTESTER_FIXTURE_IMAGE_ID
+	string "Fixture image ID"
 	help
 	  Tracked identity of the fixture image.
 
-config BTTESTER_BLEHUB_IMAGE_VERSION
-	string "BleHub fixture image version"
+config BTTESTER_FIXTURE_IMAGE_VERSION
+	string "Fixture image version"
 	help
 	  Tracked version of the fixture image.
 
-config BTTESTER_BLEHUB_IMAGE_SHA256
-	string "BleHub fixture image SHA-256"
+config BTTESTER_FIXTURE_IMAGE_SHA256
+	string "Fixture image SHA-256"
 	help
 	  Lowercase SHA-256 value injected by the image build pipeline.
 
-config BTTESTER_BLEHUB_BOARD
-	string "BleHub fixture board"
+config BTTESTER_FIXTURE_BOARD
+	string "Fixture board"
 	help
 	  Canonical Zephyr board name for this fixture image.
 
-config BTTESTER_BLEHUB_PROFILE_ID
-	string "BleHub fixture profile ID"
+config BTTESTER_FIXTURE_PROFILE_ID
+	string "Fixture profile ID"
 	help
 	  Tracked RF profile identity advertised by this image.
 
-config BTTESTER_BLEHUB_SERVICE_UUID
-	string "BleHub fixture service UUID"
+config BTTESTER_FIXTURE_SERVICE_UUID
+	string "Fixture service UUID"
 	help
 	  Canonical hyphenated service UUID reported in the attestation.
 
-config BTTESTER_BLEHUB_LOCAL_NAME
-	string "BleHub fixture local name"
+config BTTESTER_FIXTURE_LOCAL_NAME
+	string "Fixture local name"
 	help
 	  Local name advertised by this fixture image.
 
-config BTTESTER_BLEHUB_CAPABILITY_COUNT
-	int "BleHub fixture capability count"
+config BTTESTER_FIXTURE_CAPABILITY_COUNT
+	int "Fixture capability count"
 	range 1 16
 	default 1
 
-config BTTESTER_BLEHUB_CAPABILITY_0
-	string "BleHub fixture capability 0"
+config BTTESTER_FIXTURE_CAPABILITY_0
+	string "Fixture capability 0"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_1
-	string "BleHub fixture capability 1"
+config BTTESTER_FIXTURE_CAPABILITY_1
+	string "Fixture capability 1"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_2
-	string "BleHub fixture capability 2"
+config BTTESTER_FIXTURE_CAPABILITY_2
+	string "Fixture capability 2"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_3
-	string "BleHub fixture capability 3"
+config BTTESTER_FIXTURE_CAPABILITY_3
+	string "Fixture capability 3"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_4
-	string "BleHub fixture capability 4"
+config BTTESTER_FIXTURE_CAPABILITY_4
+	string "Fixture capability 4"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_5
-	string "BleHub fixture capability 5"
+config BTTESTER_FIXTURE_CAPABILITY_5
+	string "Fixture capability 5"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_6
-	string "BleHub fixture capability 6"
+config BTTESTER_FIXTURE_CAPABILITY_6
+	string "Fixture capability 6"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_7
-	string "BleHub fixture capability 7"
+config BTTESTER_FIXTURE_CAPABILITY_7
+	string "Fixture capability 7"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_8
-	string "BleHub fixture capability 8"
+config BTTESTER_FIXTURE_CAPABILITY_8
+	string "Fixture capability 8"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_9
-	string "BleHub fixture capability 9"
+config BTTESTER_FIXTURE_CAPABILITY_9
+	string "Fixture capability 9"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_10
-	string "BleHub fixture capability 10"
+config BTTESTER_FIXTURE_CAPABILITY_10
+	string "Fixture capability 10"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_11
-	string "BleHub fixture capability 11"
+config BTTESTER_FIXTURE_CAPABILITY_11
+	string "Fixture capability 11"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_12
-	string "BleHub fixture capability 12"
+config BTTESTER_FIXTURE_CAPABILITY_12
+	string "Fixture capability 12"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_13
-	string "BleHub fixture capability 13"
+config BTTESTER_FIXTURE_CAPABILITY_13
+	string "Fixture capability 13"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_14
-	string "BleHub fixture capability 14"
+config BTTESTER_FIXTURE_CAPABILITY_14
+	string "Fixture capability 14"
 	default ""
 
-config BTTESTER_BLEHUB_CAPABILITY_15
-	string "BleHub fixture capability 15"
+config BTTESTER_FIXTURE_CAPABILITY_15
+	string "Fixture capability 15"
 	default ""
 
 endif

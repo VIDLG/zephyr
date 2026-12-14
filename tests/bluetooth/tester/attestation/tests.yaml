@@ -15,27 +15,27 @@ tests:
   bluetooth.tester.attestation.single:
     <<: *integration
     extra_configs: &single
-      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT=1
-      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_0="single-probe"
-      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_1=""
+      - CONFIG_BTTESTER_FIXTURE_CAPABILITY_COUNT=1
+      - CONFIG_BTTESTER_FIXTURE_CAPABILITY_0="single-probe"
+      - CONFIG_BTTESTER_FIXTURE_CAPABILITY_1=""
   bluetooth.tester.attestation.boundary:
     <<: *integration
     extra_configs: &boundary
-      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_1="12345678901234567890123456789012"
+      - CONFIG_BTTESTER_FIXTURE_CAPABILITY_1="12345678901234567890123456789012"
   bluetooth.tester.attestation.empty:
     <<: *integration
     extra_configs: &empty
-      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_1=""
+      - CONFIG_BTTESTER_FIXTURE_CAPABILITY_1=""
       - CONFIG_TEST_ATTESTATION_INVALID=y
   bluetooth.tester.attestation.duplicate:
     <<: *integration
     extra_configs: &duplicate
-      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_1="read-probe"
+      - CONFIG_BTTESTER_FIXTURE_CAPABILITY_1="read-probe"
       - CONFIG_TEST_ATTESTATION_INVALID=y
   bluetooth.tester.attestation.oversize:
     <<: *integration
     extra_configs: &oversize
-      - CONFIG_BTTESTER_BLEHUB_CAPABILITY_1="123456789012345678901234567890123"
+      - CONFIG_BTTESTER_FIXTURE_CAPABILITY_1="123456789012345678901234567890123"
       - CONFIG_TEST_ATTESTATION_INVALID=y
 
   bluetooth.tester.attestation.unit.generic: &unit

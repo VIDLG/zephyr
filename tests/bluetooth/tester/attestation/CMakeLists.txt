@@ -23,5 +23,5 @@ target_include_directories(${attestation_target} PRIVATE
 )
 target_sources(${attestation_target} PRIVATE
   src/main.c
-  "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp_blehub_attestation.c"
+  "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp_fixture_attestation.c"
 )

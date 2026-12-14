@@ -90,7 +90,7 @@ uint8_t tester_fault_evidence_pending(void);
 #define BTP_SERVICE_ID_SDP      0x1f
 #define BTP_SERVICE_ID_RFCOMM   0x20
 #define BTP_SERVICE_ID_NLCP     0x21
-#define BTP_SERVICE_ID_BLEHUB   0xff
+#define BTP_SERVICE_ID_FIXTURE   0xff
 
 #define BTP_SERVICE_ID_MAX	BTP_SERVICE_ID_NLCP
 

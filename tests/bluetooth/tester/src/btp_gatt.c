@@ -37,7 +37,7 @@
 #define LOG_MODULE_NAME bttester_gatt
 LOG_MODULE_REGISTER(LOG_MODULE_NAME, CONFIG_BTTESTER_LOG_LEVEL);
 
-#define MAX_BUFFER_SIZE 2048
+#define MAX_BUFFER_SIZE 4096
 #define MAX_UUID_LEN 16
 
 
@@ -62,8 +62,8 @@ LOG_MODULE_REGISTER(LOG_MODULE_NAME, CONFIG_BTTESTER_LOG_LEVEL);
 
 /* GATT server context */
 #define SERVER_MAX_SERVICES		10
-#define SERVER_MAX_ATTRIBUTES		50
-#define SERVER_BUF_SIZE			2048
+#define SERVER_MAX_ATTRIBUTES		100
+#define SERVER_BUF_SIZE			4096
 #define MAX_CCC_COUNT			8
 
 /* bt_gatt_attr_next cannot be used on non-registered services */

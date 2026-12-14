@@ -1,4 +1,4 @@
-/* btp_blehub_attestation.c - BleHub fixture image attestation */
+/* btp_fixture_attestation.c - Fixture image attestation */
 
 /*
  * Copyright (c) 2026 The Zephyr Project Contributors
@@ -19,29 +19,29 @@
 #include <zephyr/sys/util.h>
 
 #include "btp/btp.h"
-#include "btp/btp_blehub_attestation.h"
+#include "btp/btp_fixture_attestation.h"
 #include "btp/btp_notify_observation.h"
 #include "att_fault.h"
 
-#if defined(CONFIG_BTTESTER_BLEHUB_ATTESTATION)
+#if defined(CONFIG_BTTESTER_FIXTURE_ATTESTATION)
 
-#define BLEHUB_ATTESTATION_OPCODE 0x01U
-#define BLEHUB_ATTESTATION_SCHEMA_VERSION 1U
-#define BLEHUB_ATTESTATION_FIELD_COUNT 8U
-#define BLEHUB_ATTESTATION_CAPABILITY_MAX 16U
-#define BLEHUB_ATTESTATION_SHA256_TEXT_LENGTH 64U
-#define BLEHUB_ATTESTATION_UUID_TEXT_LENGTH 36U
-#define BLEHUB_ATTESTATION_DIGEST_SLOT_MARKER \
-	"BLEHUB_ATTESTATION_SHA256_SLOT_V1"
+#define FIXTURE_ATTESTATION_OPCODE 0x01U
+#define FIXTURE_ATTESTATION_SCHEMA_VERSION 1U
+#define FIXTURE_ATTESTATION_FIELD_COUNT 8U
+#define FIXTURE_ATTESTATION_CAPABILITY_MAX 16U
+#define FIXTURE_ATTESTATION_SHA256_TEXT_LENGTH 64U
+#define FIXTURE_ATTESTATION_UUID_TEXT_LENGTH 36U
+#define FIXTURE_ATTESTATION_DIGEST_SLOT_MARKER \
+	"FIXTURE_ATTESTATION_SHA256_SLOT_V1"
 
-#define BLEHUB_TAG_IMAGE_ID 1U
-#define BLEHUB_TAG_IMAGE_VERSION 2U
-#define BLEHUB_TAG_IMAGE_SHA256 3U
-#define BLEHUB_TAG_BOARD 4U
-#define BLEHUB_TAG_PROFILE_ID 5U
-#define BLEHUB_TAG_SERVICE_UUID 6U
-#define BLEHUB_TAG_LOCAL_NAME 7U
-#define BLEHUB_TAG_CAPABILITIES 8U
+#define FIXTURE_TAG_IMAGE_ID 1U
+#define FIXTURE_TAG_IMAGE_VERSION 2U
+#define FIXTURE_TAG_IMAGE_SHA256 3U
+#define FIXTURE_TAG_BOARD 4U
+#define FIXTURE_TAG_PROFILE_ID 5U
+#define FIXTURE_TAG_SERVICE_UUID 6U
+#define FIXTURE_TAG_LOCAL_NAME 7U
+#define FIXTURE_TAG_CAPABILITIES 8U
 
 /* Advertising policy (vendor opcode 0x20).
  *
@@ -50,36 +50,36 @@
  * can connect, disconnect and connect again without a host round trip. The chosen policy
  * and the resume counters are returned in the same response, so the host records what the
  * image actually did rather than what it asked for. */
-#define BLEHUB_ADVERTISING_POLICY_OPCODE 0x20U
-#define BLEHUB_ADVERTISING_POLICY_VERSION 1U
-#define BLEHUB_ADVERTISING_POLICY_ONE_SHOT 0U
-#define BLEHUB_ADVERTISING_POLICY_PERSISTENT 1U
-#define BLEHUB_ADVERTISING_POLICY_RESPONSE_LEN 9U
+#define FIXTURE_ADVERTISING_POLICY_OPCODE 0x20U
+#define FIXTURE_ADVERTISING_POLICY_VERSION 1U
+#define FIXTURE_ADVERTISING_POLICY_ONE_SHOT 0U
+#define FIXTURE_ADVERTISING_POLICY_PERSISTENT 1U
+#define FIXTURE_ADVERTISING_POLICY_RESPONSE_LEN 9U
 
-BUILD_ASSERT(sizeof(CONFIG_BTTESTER_BLEHUB_IMAGE_SHA256) ==
-		     BLEHUB_ATTESTATION_SHA256_TEXT_LENGTH + 1U,
-		     "BleHub image SHA-256 must be 64 characters");
-BUILD_ASSERT(sizeof(CONFIG_BTTESTER_BLEHUB_SERVICE_UUID) ==
-		     BLEHUB_ATTESTATION_UUID_TEXT_LENGTH + 1U,
-		     "BleHub service UUID must be canonical hyphenated text");
-BUILD_ASSERT(CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT >= 1);
-BUILD_ASSERT(CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT <=
-		     BLEHUB_ATTESTATION_CAPABILITY_MAX);
+BUILD_ASSERT(sizeof(CONFIG_BTTESTER_FIXTURE_IMAGE_SHA256) ==
+		     FIXTURE_ATTESTATION_SHA256_TEXT_LENGTH + 1U,
+		     "Fixture image SHA-256 must be 64 characters");
+BUILD_ASSERT(sizeof(CONFIG_BTTESTER_FIXTURE_SERVICE_UUID) ==
+		     FIXTURE_ATTESTATION_UUID_TEXT_LENGTH + 1U,
+		     "Fixture service UUID must be canonical hyphenated text");
+BUILD_ASSERT(CONFIG_BTTESTER_FIXTURE_CAPABILITY_COUNT >= 1);
+BUILD_ASSERT(CONFIG_BTTESTER_FIXTURE_CAPABILITY_COUNT <=
+		     FIXTURE_ATTESTATION_CAPABILITY_MAX);
 
-BUILD_ASSERT(sizeof(CONFIG_BTTESTER_BLEHUB_IMAGE_ID) +
-	     sizeof(CONFIG_BTTESTER_BLEHUB_IMAGE_VERSION) +
-	     sizeof(CONFIG_BTTESTER_BLEHUB_BOARD) + sizeof(CONFIG_BTTESTER_BLEHUB_PROFILE_ID) +
-	     sizeof(CONFIG_BTTESTER_BLEHUB_LOCAL_NAME) - 5U <= 320U);
+BUILD_ASSERT(sizeof(CONFIG_BTTESTER_FIXTURE_IMAGE_ID) +
+	     sizeof(CONFIG_BTTESTER_FIXTURE_IMAGE_VERSION) +
+	     sizeof(CONFIG_BTTESTER_FIXTURE_BOARD) + sizeof(CONFIG_BTTESTER_FIXTURE_PROFILE_ID) +
+	     sizeof(CONFIG_BTTESTER_FIXTURE_LOCAL_NAME) - 5U <= 320U);
 
-struct blehub_attestation_digest_slot {
-	char marker[sizeof(BLEHUB_ATTESTATION_DIGEST_SLOT_MARKER) - 1U];
-	char value[BLEHUB_ATTESTATION_SHA256_TEXT_LENGTH + 1U];
+struct fixture_attestation_digest_slot {
+	char marker[sizeof(FIXTURE_ATTESTATION_DIGEST_SLOT_MARKER) - 1U];
+	char value[FIXTURE_ATTESTATION_SHA256_TEXT_LENGTH + 1U];
 };
 
-static const struct blehub_attestation_digest_slot digest_slot
-	__attribute__((used, section(".rodata.blehub_attestation"))) = {
-	.marker = BLEHUB_ATTESTATION_DIGEST_SLOT_MARKER,
-	.value = CONFIG_BTTESTER_BLEHUB_IMAGE_SHA256,
+static const struct fixture_attestation_digest_slot digest_slot
+	__attribute__((used, section(".rodata.fixture_attestation"))) = {
+	.marker = FIXTURE_ATTESTATION_DIGEST_SLOT_MARKER,
+	.value = CONFIG_BTTESTER_FIXTURE_IMAGE_SHA256,
 };
 
 static int hex_value(char value)
@@ -139,7 +139,7 @@ static bool decode_uuid(const char *text, uint8_t output[16])
 		text_offset += 2U;
 	}
 
-	return (text_offset == BLEHUB_ATTESTATION_UUID_TEXT_LENGTH) &&
+	return (text_offset == FIXTURE_ATTESTATION_UUID_TEXT_LENGTH) &&
 	       (text[text_offset] == '\0');
 }
 
@@ -170,22 +170,22 @@ static bool append_text_field(uint8_t *response, size_t *offset, uint8_t tag,
 static const char *capability_at(size_t index)
 {
 	static const char *const capabilities[] = {
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_0,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_1,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_2,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_3,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_4,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_5,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_6,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_7,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_8,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_9,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_10,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_11,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_12,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_13,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_14,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_15,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_0,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_1,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_2,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_3,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_4,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_5,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_6,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_7,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_8,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_9,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_10,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_11,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_12,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_13,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_14,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_15,
 	};
 
 	return capabilities[index];
@@ -197,8 +197,8 @@ static bool append_capabilities(uint8_t *response, size_t *offset)
 	size_t encoded_len = 1U;
 	bool notification_observation = false;
 
-	encoded[0] = CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT;
-	for (size_t i = 0U; i < CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT; i++) {
+	encoded[0] = CONFIG_BTTESTER_FIXTURE_CAPABILITY_COUNT;
+	for (size_t i = 0U; i < CONFIG_BTTESTER_FIXTURE_CAPABILITY_COUNT; i++) {
 		const char *capability = capability_at(i);
 		size_t length = strlen(capability);
 
@@ -227,7 +227,7 @@ static bool append_capabilities(uint8_t *response, size_t *offset)
 	if (notification_observation != IS_ENABLED(CONFIG_BTTESTER_NOTIFY_OBSERVATION)) {
 		return false;
 	}
-	return append_field(response, offset, BLEHUB_TAG_CAPABILITIES, encoded,
+	return append_field(response, offset, FIXTURE_TAG_CAPABILITIES, encoded,
 			    encoded_len);
 }
 
@@ -243,27 +243,27 @@ static uint8_t read_image_attestation(const void *cmd, uint16_t cmd_len,
 	ARG_UNUSED(cmd_len);
 
 	if (!decode_hex(digest_slot.value, image_sha256, sizeof(image_sha256)) ||
-	    !decode_uuid(CONFIG_BTTESTER_BLEHUB_SERVICE_UUID, service_uuid)) {
+	    !decode_uuid(CONFIG_BTTESTER_FIXTURE_SERVICE_UUID, service_uuid)) {
 		return BTP_STATUS_FAILED;
 	}
 
-	response[0] = BLEHUB_ATTESTATION_SCHEMA_VERSION;
-	response[1] = BLEHUB_ATTESTATION_FIELD_COUNT;
+	response[0] = FIXTURE_ATTESTATION_SCHEMA_VERSION;
+	response[1] = FIXTURE_ATTESTATION_FIELD_COUNT;
 
-	if (!append_text_field(response, &offset, BLEHUB_TAG_IMAGE_ID,
-			       CONFIG_BTTESTER_BLEHUB_IMAGE_ID) ||
-	    !append_text_field(response, &offset, BLEHUB_TAG_IMAGE_VERSION,
-			       CONFIG_BTTESTER_BLEHUB_IMAGE_VERSION) ||
-	    !append_field(response, &offset, BLEHUB_TAG_IMAGE_SHA256, image_sha256,
+	if (!append_text_field(response, &offset, FIXTURE_TAG_IMAGE_ID,
+			       CONFIG_BTTESTER_FIXTURE_IMAGE_ID) ||
+	    !append_text_field(response, &offset, FIXTURE_TAG_IMAGE_VERSION,
+			       CONFIG_BTTESTER_FIXTURE_IMAGE_VERSION) ||
+	    !append_field(response, &offset, FIXTURE_TAG_IMAGE_SHA256, image_sha256,
 			   sizeof(image_sha256)) ||
-	    !append_text_field(response, &offset, BLEHUB_TAG_BOARD,
-			       CONFIG_BTTESTER_BLEHUB_BOARD) ||
-	    !append_text_field(response, &offset, BLEHUB_TAG_PROFILE_ID,
-			       CONFIG_BTTESTER_BLEHUB_PROFILE_ID) ||
-	    !append_field(response, &offset, BLEHUB_TAG_SERVICE_UUID, service_uuid,
+	    !append_text_field(response, &offset, FIXTURE_TAG_BOARD,
+			       CONFIG_BTTESTER_FIXTURE_BOARD) ||
+	    !append_text_field(response, &offset, FIXTURE_TAG_PROFILE_ID,
+			       CONFIG_BTTESTER_FIXTURE_PROFILE_ID) ||
+	    !append_field(response, &offset, FIXTURE_TAG_SERVICE_UUID, service_uuid,
 			   sizeof(service_uuid)) ||
-	    !append_text_field(response, &offset, BLEHUB_TAG_LOCAL_NAME,
-			       CONFIG_BTTESTER_BLEHUB_LOCAL_NAME) ||
+	    !append_text_field(response, &offset, FIXTURE_TAG_LOCAL_NAME,
+			       CONFIG_BTTESTER_FIXTURE_LOCAL_NAME) ||
 	    !append_capabilities(response, &offset)) {
 		return BTP_STATUS_FAILED;
 	}
@@ -339,8 +339,8 @@ static uint8_t set_advertising_policy(const void *cmd, uint16_t cmd_len,
 	struct tester_gap_advertising_state state;
 
 	if ((cmd_len != 1U) ||
-	    ((request[0] != BLEHUB_ADVERTISING_POLICY_ONE_SHOT) &&
-	     (request[0] != BLEHUB_ADVERTISING_POLICY_PERSISTENT))) {
+	    ((request[0] != FIXTURE_ADVERTISING_POLICY_ONE_SHOT) &&
+	     (request[0] != FIXTURE_ADVERTISING_POLICY_PERSISTENT))) {
 		return BTP_STATUS_FAILED;
 	}
 
@@ -350,27 +350,27 @@ static uint8_t set_advertising_policy(const void *cmd, uint16_t cmd_len,
 
 	tester_gap_advertising_state(&state);
 
-	response[0] = BLEHUB_ADVERTISING_POLICY_VERSION;
+	response[0] = FIXTURE_ADVERTISING_POLICY_VERSION;
 	response[1] = state.policy;
 	response[2] = state.armed;
 	response[3] = state.advertising;
 	sys_put_le16(state.restarts, &response[4]);
 	sys_put_le16(state.restart_failures, &response[6]);
 	response[8] = (uint8_t)state.last_resume_error;
-	*rsp_len = BLEHUB_ADVERTISING_POLICY_RESPONSE_LEN;
+	*rsp_len = FIXTURE_ADVERTISING_POLICY_RESPONSE_LEN;
 
 	return BTP_STATUS_SUCCESS;
 }
 
 static const struct btp_handler handlers[] = {
 	{
-		.opcode = BLEHUB_ATTESTATION_OPCODE,
+		.opcode = FIXTURE_ATTESTATION_OPCODE,
 		.index = BTP_INDEX_NONE,
 		.expect_len = 0,
 		.func = read_image_attestation,
 	},
 	{
-		.opcode = BLEHUB_ADVERTISING_POLICY_OPCODE,
+		.opcode = FIXTURE_ADVERTISING_POLICY_OPCODE,
 		.index = BTP_INDEX_NONE,
 		.expect_len = 1,
 		.func = set_advertising_policy,
@@ -394,7 +394,7 @@ static const struct btp_handler handlers[] = {
 #endif
 };
 
-uint8_t tester_init_blehub_attestation(void)
+uint8_t tester_init_fixture_attestation(void)
 {
 	tester_register_vendor_command_handlers(handlers, ARRAY_SIZE(handlers));
 	return BTP_STATUS_SUCCESS;
@@ -402,9 +402,9 @@ uint8_t tester_init_blehub_attestation(void)
 
 #else
 
-uint8_t tester_init_blehub_attestation(void)
+uint8_t tester_init_fixture_attestation(void)
 {
 	return BTP_STATUS_SUCCESS;
 }
 
-#endif /* CONFIG_BTTESTER_BLEHUB_ATTESTATION */
+#endif /* CONFIG_BTTESTER_FIXTURE_ATTESTATION */

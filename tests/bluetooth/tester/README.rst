@@ -16,7 +16,7 @@ See https://docs.zephyrproject.org/latest/guides/bluetooth/index.html for full
 documentation about how to use this test.
 
 
-Private BleHub ATT fault testing
+Private Fixture ATT fault testing
 ********************************
 
 The default-off, forward-only nonblocking v2 interface is documented in

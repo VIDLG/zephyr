@@ -1,12 +1,12 @@
 .. SPDX-FileCopyrightText: Copyright The Zephyr Project Contributors
 .. SPDX-License-Identifier: Apache-2.0
 
-BleHub ATT fault controls
+Fixture ATT fault controls
 #########################
 
 This private, default-off test interface requires ``CONFIG_BTTESTER_ATT_FAULT=y``,
 ``CONFIG_BT_MAX_CONN=1`` and ``CONFIG_BT_EATT=n``. It selects the host-only
-``CONFIG_BT_TESTING_ATT_FAULT`` hook and BleHub image attestation. It is not a production API.
+``CONFIG_BT_TESTING_ATT_FAULT`` hook and Fixture image attestation. It is not a production API.
 The old GATT read-hold commands 0x24--0x27 and semaphore implementation are not supported.
 The obsolete read-hold shim harness has been removed.
 
@@ -39,15 +39,18 @@ Integers are little-endian; tickets are encoded field by field, not as padded C 
   u16 values. Any exact requested u16 is admissible, including no-op, mode changes and reserved
   bits, provided the managed target/prestate match. Commit delegates success or rejection to
   the normal managed CCC path; scenario selection belongs to the host.
-* 0x13: RESOLVE, version + 55-byte ticket + decision (1 commit, 2 reject).
+* 0x13: RESOLVE, version + 55-byte ticket + decision (1 commit, 2 reject) + optional ATT error
+  code byte when rejecting (valid standard/application/common profile error codes; defaults to
+  0x0e unlikely error).
 * 0x14: ABORT, version + ticket.
-* 0x15: STATUS, version + ticket; successful reply is at most 162 bytes.
+* 0x15: STATUS, version + ticket; successful reply is at most 834 bytes (102 + 3 * 244).
 * 0x16: ARM_READ, common header followed by before_length:u8 + before bytes.
 
 Operations are 1=response write, 2=managed CCC write, 3=read; supported-operation bits are 0--2.
 Engine flags use only bit 0 (quarantined) and bit 2 (busy); bit 1 is reserved and always zero.
-ARM/RESOLVE/ABORT successful replies are 58 bytes. Values are at most 20 bytes. ARM budgets
-are 100--10,000 ms; held budgets are 100--20,000 ms. Resolution and retirement bounds are
+ARM/RESOLVE/ABORT successful replies are 58 bytes. Values are at most 244 bytes (and ARM_WRITE
+permits expected values longer than the current stored value up to 244 bytes). ARM budgets
+are 100--10,000 ms; held budgets are 100--40,000 ms. Resolution and retirement bounds are
 2,000 ms and 5,000 ms. STATUS does not renew deadlines and can read the exact retained receipt
 after disconnect. A newer ARM replaces that receipt. Retained tickets never authorize mutations
 of a retired connection.

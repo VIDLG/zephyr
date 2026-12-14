@@ -31,7 +31,7 @@
 LOG_MODULE_REGISTER(LOG_MODULE_NAME, CONFIG_BTTESTER_LOG_LEVEL);
 
 #include "btp/btp.h"
-#include "btp/btp_blehub_attestation.h"
+#include "btp/btp_fixture_attestation.h"
 #include "att_fault.h"
 #include "btp/btp_att_fault_test.h"
 
@@ -114,7 +114,7 @@ static const struct btp_handler *find_handler(const struct btp_handler *handlers
 
 static const struct btp_handler *find_btp_handler(uint8_t service, uint8_t opcode)
 {
-	if (service == BTP_SERVICE_ID_BLEHUB) {
+	if (service == BTP_SERVICE_ID_FIXTURE) {
 		return find_handler(vendor_handler.handlers, vendor_handler.num, opcode);
 	}
 
@@ -226,7 +226,7 @@ static bool fault_command_begin(struct btp_buf *cmd)
 {
 	const struct btp_hdr *hdr = (const void *)cmd->data;
 	k_spinlock_key_t key = k_spin_lock(&fault_command_lock);
-	bool synchronous = hdr->service == BTP_SERVICE_ID_BLEHUB ||
+	bool synchronous = hdr->service == BTP_SERVICE_ID_FIXTURE ||
 		fault_local_control(hdr->service, hdr->opcode) ||
 		(hdr->service == BTP_SERVICE_ID_GAP && hdr->opcode == BTP_GAP_DISCONNECT);
 
@@ -520,7 +520,7 @@ int tester_fault_test_command(uint8_t service, uint8_t opcode, const void *data,
 	hdr = (void *)cmd->data;
 	hdr->service = service;
 	hdr->opcode = opcode;
-	hdr->index = service == BTP_SERVICE_ID_BLEHUB ? BTP_INDEX_NONE : BTP_INDEX;
+	hdr->index = service == BTP_SERVICE_ID_FIXTURE ? BTP_INDEX_NONE : BTP_INDEX;
 	hdr->len = sys_cpu_to_le16(len);
 	if (len > 0U) {
 		memcpy(hdr->data, data, len);
@@ -577,7 +577,7 @@ void tester_init(void)
 
 	/* core service is always available */
 	tester_init_core();
-	tester_init_blehub_attestation();
+	tester_init_fixture_attestation();
 
 	tester_send_with_index(BTP_SERVICE_ID_CORE, BTP_CORE_EV_IUT_READY,
 			      BTP_INDEX_NONE, NULL, 0);
@@ -813,7 +813,7 @@ uint16_t tester_supported_commands(uint8_t service, uint8_t *cmds)
 	const struct btp_handler *handlers;
 	size_t num;
 
-	if (service == BTP_SERVICE_ID_BLEHUB) {
+	if (service == BTP_SERVICE_ID_FIXTURE) {
 		handlers = vendor_handler.handlers;
 		num = vendor_handler.num;
 	} else {

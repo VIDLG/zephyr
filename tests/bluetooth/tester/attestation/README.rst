@@ -5,7 +5,7 @@ Attestation encoder tests
 ########################
 
 Both profiles compile ``src/main.c`` and the production
-``tests/bluetooth/tester/src/btp_blehub_attestation.c`` from ``ZEPHYR_BASE``.
+``tests/bluetooth/tester/src/btp_fixture_attestation.c`` from ``ZEPHYR_BASE``.
 The test captures the vendor table with the observer disabled. It checks that
 advertising policy (0x20) is registered and observation (0x21--0x23) is absent.
 The registered attestation handler runs with GAP stubs that fail the test if called.

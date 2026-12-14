@@ -6,6 +6,11 @@
 #include <zephyr/ztest.h>
 #include <zephyr/net_buf.h>
 #include <zephyr/spinlock.h>
+#include <zephyr/bluetooth/buf.h>
+#if defined(NOTIFY_STANDALONE) && defined(__LP64__) && CONFIG_BT_CONN_TX_USER_DATA_SIZE < 16
+#undef CONFIG_BT_CONN_TX_USER_DATA_SIZE
+#define CONFIG_BT_CONN_TX_USER_DATA_SIZE 16
+#endif
 #include "conn_internal.h"
 #include "att_internal.h"
 #include "gatt_internal.h"
@@ -91,7 +96,7 @@ static int test_mutex_unlock(struct k_mutex *mutex)
 #include "../src/btp_gatt.c"
 
 #define ATT_CMD_MASK 0x40
-#define FAULT_MAX 20U
+#define FAULT_MAX BT_ATT_FAULT_VALUE_MAX
 #include "production_types.h"
 
 static struct bt_conn central;
@@ -289,6 +294,12 @@ uint16_t bt_att_get_mtu(struct bt_conn *conn)
 	CHECK(conn == &central);
 	return sizeof(packets[0].data);
 }
+int bt_att_get_max_notify_size(struct bt_conn *conn, enum bt_att_chan_opt chan_opt)
+{
+	ARG_UNUSED(chan_opt);
+	return (int)bt_att_get_mtu(conn) -
+	       (int)(sizeof(struct bt_att_hdr) + sizeof(struct bt_att_notify));
+}
 
 struct net_buf *bt_att_create_pdu(struct bt_conn *conn, uint8_t op, size_t len)
 {
@@ -387,7 +398,7 @@ uint8_t bt_att_fault_command(uint8_t opcode, const void *cmd, uint16_t len,
 /* Adapt only the ELF section name to the Mach-O host harness. */
 #define section(name) section("__DATA,__bt_attest")
 #endif
-#include "../src/btp_blehub_attestation.c"
+#include "../src/btp_fixture_attestation.c"
 #ifdef __APPLE__
 #undef section
 #endif
@@ -402,13 +413,13 @@ static void check_vendor_commands(void)
 	const uint8_t expected[] = {0x02U, 0x00U, 0x7fU, 0x00U, 0x0fU};
 	uint8_t supported[UINT8_MAX / 8U + 1U] = {0};
 
-	CHECK(BTP_SERVICE_ID_BLEHUB == 0xffU && BTP_INDEX_NONE == 0xffU);
-	CHECK(tester_supported_commands(BTP_SERVICE_ID_BLEHUB, supported) == sizeof(expected));
+	CHECK(BTP_SERVICE_ID_FIXTURE == 0xffU && BTP_INDEX_NONE == 0xffU);
+	CHECK(tester_supported_commands(BTP_SERVICE_ID_FIXTURE, supported) == sizeof(expected));
 	CHECK(memcmp(supported, expected, sizeof(expected)) == 0);
 	for (size_t i = 0U; i < vendor_handler.num; i++) {
 		const struct btp_handler *h = &vendor_handler.handlers[i];
 
-		CHECK(find_btp_handler(BTP_SERVICE_ID_BLEHUB, h->opcode) == h);
+		CHECK(find_btp_handler(BTP_SERVICE_ID_FIXTURE, h->opcode) == h);
 		CHECK(h->index == BTP_INDEX_NONE);
 		if (h->opcode == 0x01U) {
 			CHECK(h->expect_len == 0);
@@ -422,7 +433,7 @@ static void check_vendor_commands(void)
 
 static void vendor_command(uint8_t opcode, const void *cmd, uint16_t len)
 {
-	const struct btp_handler *h = find_btp_handler(BTP_SERVICE_ID_BLEHUB, opcode);
+	const struct btp_handler *h = find_btp_handler(BTP_SERVICE_ID_FIXTURE, opcode);
 
 	memset(response, 0xa5, sizeof(response));
 	response_len = 0U;
@@ -548,7 +559,7 @@ static void setup(void)
 	managed.cfg[0].id = central.id;
 	managed.cfg[0].value = 1U;
 	bt_att_test_notify_register(&tester_notify_observer);
-	CHECK(tester_init_blehub_attestation() == BTP_STATUS_SUCCESS);
+	CHECK(tester_init_fixture_attestation() == BTP_STATUS_SUCCESS);
 	check_vendor_commands();
 	vendor_command(0x01U, NULL, 0U);
 	length = response_len;
@@ -1157,7 +1168,8 @@ static void test_update_exhaustion(void)
 static void run_tests(void)
 {
 	struct fault_slot saved;
-	uint8_t status_before[162], status_after[162];
+	uint8_t status_before[102U + (3U * FAULT_MAX)];
+	uint8_t status_after[102U + (3U * FAULT_MAX)];
 	struct net_buf_simple status;
 	uint16_t status_length;
 

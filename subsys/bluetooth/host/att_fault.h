@@ -8,7 +8,8 @@
 #include <zephyr/types.h>
 
 #if defined(CONFIG_BT_TESTING_ATT_FAULT)
-#define BT_ATT_FAULT_VALUE_MAX 20U
+#define BT_ATT_FAULT_VALUE_MAX 244U
+#define BT_ATT_FAULT_STATUS_MAX (102U + (3U * BT_ATT_FAULT_VALUE_MAX))
 #define BT_ATT_FAULT_TICKET_SIZE 55U
 
 /* All callbacks execute on the Bluetooth RX owner; none may wait for UART. */

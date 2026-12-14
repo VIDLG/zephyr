@@ -7,11 +7,13 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_BT_EATT));
 BUILD_ASSERT(sizeof(bt_addr_le_t) == 7U);
 
 #define FAULT_VERSION 2U
-#define FAULT_MAX 20U
+#define FAULT_MAX BT_ATT_FAULT_VALUE_MAX
+#define FAULT_STATUS_MAX BT_ATT_FAULT_STATUS_MAX
 #define FAULT_ARM_MAX 10000U
-#define FAULT_HOLD_MAX 20000U
+#define FAULT_HOLD_MAX 40000U
 #define FAULT_RESOLUTION_MAX 2000U
 #define FAULT_RETIRE_MAX 5000U
+BUILD_ASSERT(FAULT_STATUS_MAX <= 1019U);
 #define FAULT_CAPTURED BIT(0)
 #define FAULT_CALLBACK BIT(1)
 #define FAULT_COMMITTED BIT(2)
@@ -58,6 +60,7 @@ struct fault_slot {
 	uint8_t expected[FAULT_MAX];
 	uint8_t outcome;
 	uint8_t infrastructure;
+	uint8_t reject_error;
 	uint32_t hold_budget;
 	int64_t arm_deadline;
 	int64_t hold_deadline;
@@ -71,6 +74,7 @@ struct fault_slot {
 };
 
 static struct fault_slot fault;
+static uint8_t fault_scratch[FAULT_MAX];
 static const struct bt_att_fault_target *fault_target;
 static struct bt_att_chan *fault_live;
 static uint8_t fault_boot[16];
@@ -195,11 +199,10 @@ static bool fault_snapshot(uint8_t *bytes, uint8_t *length)
 
 static bool fault_precondition(void)
 {
-	uint8_t bytes[FAULT_MAX];
 	uint8_t length = 0U;
 
-	return fault_snapshot(bytes, &length) && length == fault.before_len &&
-	       memcmp(bytes, fault.before, length) == 0;
+	return fault_snapshot(fault_scratch, &length) && length == fault.before_len &&
+	       memcmp(fault_scratch, fault.before, length) == 0;
 }
 
 static int fault_disconnect_nonblocking(struct bt_conn *conn)
@@ -458,7 +461,10 @@ static void fault_resolve(void)
 			fault.outcome = (fault.flags & FAULT_COMMITTED) != 0U ? 7U : 8U;
 		}
 	} else {
-		fault_error_response(BT_ATT_ERR_UNLIKELY);
+		uint8_t err_code = (fault.winner == 2U && fault.reject_error != 0U) ?
+				   fault.reject_error : BT_ATT_ERR_UNLIKELY;
+
+		fault_error_response(err_code);
 	}
 	fault.phase = FAULT_RESOLUTION_QUEUED;
 	fault.resolving = false;
@@ -802,7 +808,6 @@ static uint8_t fault_arm(uint8_t operation, const uint8_t *cmd, uint16_t len)
 	const uint8_t *before;
 	const uint8_t *expected = NULL;
 	uint16_t handle;
-	uint8_t snapshot[FAULT_MAX];
 	uint8_t snapshot_len = 0U;
 
 	if (len < 63U) {
@@ -855,15 +860,15 @@ static uint8_t fault_arm(uint8_t operation, const uint8_t *cmd, uint16_t len)
 				return FAULT_INVALID;
 			}
 			expected_len = cmd[63U + before_len];
-			if (expected_len > before_len || expected_len > FAULT_MAX ||
-						    len != 64U + before_len + expected_len) {
+			if (expected_len > FAULT_MAX ||
+			    len != 64U + before_len + expected_len) {
 				return FAULT_INVALID;
 			}
 			expected = cmd + 64U + before_len;
 		}
 	}
-	if (!fault_target->snapshot(conn, handle, operation, snapshot, &snapshot_len) ||
-	    snapshot_len != before_len || memcmp(snapshot, before, before_len) != 0) {
+	if (!fault_target->snapshot(conn, handle, operation, fault_scratch, &snapshot_len) ||
+	    snapshot_len != before_len || memcmp(fault_scratch, before, before_len) != 0) {
 		return FAULT_MISMATCH;
 	}
 	if (fault_sequence == UINT64_MAX) {
@@ -965,6 +970,13 @@ static void fault_limits(struct net_buf_simple *rsp)
 	net_buf_simple_add_le32(rsp, present ? fault_database_epoch : 0U);
 }
 
+static bool fault_valid_att_error(uint8_t code)
+{
+	return (code >= 0x01U && code <= 0x13U) ||
+	       (code >= 0x80U && code <= 0x9FU) ||
+	       (code >= 0xE0U);
+}
+
 uint8_t bt_att_fault_command(uint8_t opcode, const void *command, uint16_t len,
 			    void *response, uint16_t *response_len)
 {
@@ -972,7 +984,7 @@ uint8_t bt_att_fault_command(uint8_t opcode, const void *command, uint16_t len,
 	struct net_buf_simple rsp;
 	uint8_t result = FAULT_OK;
 
-	net_buf_simple_init_with_data(&rsp, response, 162U);
+	net_buf_simple_init_with_data(&rsp, response, FAULT_STATUS_MAX);
 	net_buf_simple_reset(&rsp);
 	net_buf_simple_add_u8(&rsp, FAULT_VERSION);
 	net_buf_simple_add_u8(&rsp, FAULT_OK);
@@ -994,7 +1006,7 @@ uint8_t bt_att_fault_command(uint8_t opcode, const void *command, uint16_t len,
 			net_buf_simple_add_u8(&rsp, fault.phase);
 		}
 	} else if (opcode < 0x13U || opcode > 0x15U ||
-		   len != (opcode == 0x13U ? 57U : 56U)) {
+		   (opcode == 0x13U ? (len != 57U && len != 58U) : len != 56U)) {
 		result = FAULT_INVALID;
 	} else if (fault_sequence == 0U || memcmp(cmd + 1U, fault.ticket, 55U) != 0) {
 		result = FAULT_STALE;
@@ -1003,7 +1015,9 @@ uint8_t bt_att_fault_command(uint8_t opcode, const void *command, uint16_t len,
 	} else if (fault.conn == NULL || !fault.attached || fault_quarantined ||
 			   fault.conn->state != BT_CONN_CONNECTED) {
 		result = FAULT_STALE;
-	} else if (opcode == 0x13U && cmd[56] != 1U && cmd[56] != 2U) {
+	} else if (opcode == 0x13U &&
+		   ((cmd[56] != 1U && cmd[56] != 2U) ||
+		    (len == 58U && (cmd[56] != 2U || !fault_valid_att_error(cmd[57]))))) {
 		result = FAULT_INVALID;
 	} else if (fault.phase != FAULT_HELD &&
 		   !(opcode == 0x14U && fault.phase == FAULT_ARMED)) {
@@ -1014,6 +1028,8 @@ uint8_t bt_att_fault_command(uint8_t opcode, const void *command, uint16_t len,
 		fault_schedule();
 	} else {
 		fault.winner = opcode == 0x14U ? 3U : cmd[56];
+		fault.reject_error = (opcode == 0x13U && cmd[56] == 2U && len == 58U) ?
+				     cmd[57] : BT_ATT_ERR_UNLIKELY;
 		if (fault.phase == FAULT_ARMED) {
 			fault.outcome = 1U;
 			fault_retire();

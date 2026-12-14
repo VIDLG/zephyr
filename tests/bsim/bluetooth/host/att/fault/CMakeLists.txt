@@ -26,6 +26,6 @@ target_sources(app PRIVATE
   "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp.c"
   "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp_core.c"
   "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp_gap.c"
-  "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp_blehub_attestation.c"
+  "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp_fixture_attestation.c"
   "${ZEPHYR_BASE}/tests/bluetooth/tester/src/btp_gatt.c"
 )

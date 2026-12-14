@@ -45,8 +45,10 @@ def extract_helpers(build: Path) -> None:
     ]
     (build / "production_types.h").write_text("\n\n".join(types) + "\n", encoding="utf-8")
     functions = [
+        extract(att, "static bool att_chan_is_br("),
         extract(att, "static struct bt_l2cap_chan *att_chan_get_l2cap("),
         extract(att, "static uint16_t att_chan_get_tx_cid("),
+        extract(att, "static uint16_t att_chan_get_tx_mtu("),
         extract(att, "static bool bt_att_is_enhanced("),
         extract(att, "static bool att_chan_can_carry("),
         extract(att, "static att_type_t att_op_get_type(uint8_t op)\n{"),
@@ -150,7 +152,7 @@ def main() -> int:
         "tests/bluetooth/tester/notification_observation/prj.conf",
         "tests/bluetooth/tester/src/btp.c",
         "tests/bluetooth/tester/src/btp_gatt.c",
-        "tests/bluetooth/tester/src/btp_blehub_attestation.c",
+        "tests/bluetooth/tester/src/btp_fixture_attestation.c",
         "tests/bluetooth/tester/src/notify_observation.inc",
         "tests/bluetooth/tester/src/btp/btp_notify_observation.h",
         "subsys/bluetooth/host/att.c",

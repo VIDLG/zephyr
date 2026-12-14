@@ -20,6 +20,7 @@ def extract_helpers(output: Path) -> None:
         ("ssize_t bt_gatt_attr_read(", "\n}"),
         ("ssize_t bt_gatt_attr_read_service(", "\n}"),
         ("ssize_t bt_gatt_attr_read_chrc(", "\n}"),
+        ("static bool gatt_conn_is_peer(", "\n}"),
         ("static struct bt_gatt_ccc_cfg *find_ccc_cfg(", "\n}"),
         ("ssize_t bt_gatt_attr_read_ccc(", "\n}"),
         ("ssize_t bt_gatt_attr_read_cep(", "\n}"),

@@ -51,7 +51,7 @@ static void wait_quarantine(uint8_t refs, uint8_t *rsp)
 
 static void assert_no_rearm(void)
 {
-	uint8_t rsp[162];
+	uint8_t rsp[BT_ATT_FAULT_STATUS_MAX];
 
 	TEST_ASSERT(control(last_arm_opcode, last_arm, last_arm_length, rsp) == 2U && rsp[1] == 1U,
 		    "Quarantined engine accepted ARM");
@@ -60,7 +60,7 @@ static void assert_no_rearm(void)
 static void abort_arm(void)
 {
 	uint8_t cmd[56] = {2U};
-	uint8_t rsp[162];
+	uint8_t rsp[BT_ATT_FAULT_STATUS_MAX];
 
 	memcpy(cmd + 1U, ticket, sizeof(ticket));
 	TEST_ASSERT(control(0x14U, cmd, sizeof(cmd), rsp) == 58U && rsp[1] == 0U,
@@ -107,7 +107,7 @@ static uint8_t pressure_owner(const void *cmd, uint16_t len, void *rsp, uint16_t
 static void pool_pressure(bool fill)
 {
 	uint8_t cmd = fill;
-	uint8_t rsp[162];
+	uint8_t rsp[BT_ATT_FAULT_STATUS_MAX];
 	uint16_t len = 0U;
 
 	TEST_ASSERT(bt_att_fault_call(pressure_owner, &cmd, 1U, rsp, &len) == 0U,
@@ -147,7 +147,7 @@ static void wait_rx_count(uint32_t expected)
 
 static void mismatch_alloc_peripheral_check(void)
 {
-	uint8_t rsp[162];
+	uint8_t rsp[BT_ATT_FAULT_STATUS_MAX];
 	uint32_t responses;
 	uint32_t received;
 	int64_t deadline;
@@ -198,7 +198,7 @@ static void mismatch_alloc_peripheral_check(void)
 
 static void review_peripheral(void)
 {
-	uint8_t rsp[162];
+	uint8_t rsp[BT_ATT_FAULT_STATUS_MAX];
 	uint16_t len;
 
 	review_peripheral_setup();
@@ -350,7 +350,7 @@ static uint8_t inline_response(const void *cmd, uint16_t len, void *rsp, uint16_
 	ARG_UNUSED(len);
 	ARG_UNUSED(rsp);
 	ARG_UNUSED(rsp_len);
-	tester_rsp_full(BTP_SERVICE_ID_BLEHUB, 0x40U, bytes, sizeof(bytes));
+	tester_rsp_full(BTP_SERVICE_ID_FIXTURE, 0x40U, bytes, sizeof(bytes));
 	return BTP_STATUS_DELAY_REPLY;
 }
 
@@ -466,7 +466,7 @@ static void review_uart_client(void)
 	uint8_t bytes[sizeof(struct btp_gatt_write_cmd) + 1U];
 	struct btp_gatt_write_cmd *write_cmd = (void *)bytes;
 	struct btp_gatt_read_cmd read_cmd;
-	uint8_t rsp[162];
+	uint8_t rsp[BT_ATT_FAULT_STATUS_MAX];
 
 	/* Lock the real UART mutex, not the RX owner or a parallel state model. */
 	TEST_ASSERT(k_mutex_lock(&uart_mutex, K_FOREVER) == 0, "UART lock failed");
@@ -478,7 +478,7 @@ static void review_uart_client(void)
 		bytes, sizeof(bytes)) == 0 && tester_fault_test_delayed(), "BTP write not pending");
 	/* ARM while the older real GATT client request still owns delayed_cmd. */
 	arm(3U, 0U);
-	TEST_ASSERT(tester_fault_test_command(BTP_SERVICE_ID_BLEHUB, 0x40U, NULL, 0U) == 0 &&
+	TEST_ASSERT(tester_fault_test_command(BTP_SERVICE_ID_FIXTURE, 0x40U, NULL, 0U) == 0 &&
 		    tester_fault_test_delayed() && tester_fault_test_available() == 1U,
 		    "Inline response consumed the older delayed command");
 	bk_sync_send();

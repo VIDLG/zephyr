@@ -10,7 +10,7 @@
 #include <zephyr/ztest.h>
 
 #include "btp/btp.h"
-#include "btp/btp_blehub_attestation.h"
+#include "btp/btp_fixture_attestation.h"
 
 static const struct btp_handler *attestation;
 static const struct btp_handler *limits;
@@ -56,7 +56,7 @@ ZTEST(attestation_encoder, test_cold_fault_owner)
 	uint8_t version = 0U;
 
 	zassert_false(bt_is_ready());
-	zassert_equal(tester_init_blehub_attestation(), BTP_STATUS_SUCCESS);
+	zassert_equal(tester_init_fixture_attestation(), BTP_STATUS_SUCCESS);
 	zassert_not_null(limits);
 	/* Only the ATT owner can reject the version. This also tests targets
 	 * where the entropy provider needs a live controller for a valid nonce.
@@ -78,15 +78,15 @@ ZTEST(attestation_encoder, test_cold_fault_owner)
 ZTEST(attestation_encoder, test_capabilities)
 {
 	const char *const names[] = {
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_0,
-		CONFIG_BTTESTER_BLEHUB_CAPABILITY_1,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_0,
+		CONFIG_BTTESTER_FIXTURE_CAPABILITY_1,
 	};
 	uint8_t response[BTP_DATA_MAX_SIZE + 1U];
 	uint16_t length = 0U;
 	uint8_t result;
 	size_t offset = 2U;
 
-	zassert_equal(tester_init_blehub_attestation(), BTP_STATUS_SUCCESS);
+	zassert_equal(tester_init_fixture_attestation(), BTP_STATUS_SUCCESS);
 	zassert_not_null(attestation);
 	memset(response, 0xa5, sizeof(response));
 	result = attestation->func(NULL, 0U, response, &length);
@@ -112,8 +112,8 @@ ZTEST(attestation_encoder, test_capabilities)
 		end = offset + field_len;
 		zassert_true(end <= length);
 		if (tag == 8U) {
-			zassert_equal(response[offset++], CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT);
-			for (size_t i = 0U; i < CONFIG_BTTESTER_BLEHUB_CAPABILITY_COUNT; i++) {
+			zassert_equal(response[offset++], CONFIG_BTTESTER_FIXTURE_CAPABILITY_COUNT);
+			for (size_t i = 0U; i < CONFIG_BTTESTER_FIXTURE_CAPABILITY_COUNT; i++) {
 				size_t name_len = strlen(names[i]);
 
 				zassert_true(offset < end);
