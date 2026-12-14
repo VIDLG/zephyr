@@ -755,6 +755,9 @@ static void test_indication_lifetime(void)
 	complete_indication(0U);
 	CHECK(value.len == 1U && stored[0] == 0x54);
 	CHECK(notify_capture.counters[BTP_NO_UPDATES] == updates);
+	record = read_record(notify_capture.sequence);
+	CHECK(record.decision == BTP_NO_STORAGE_FAILED && sys_get_le32(record.flags) == 0U);
+	CHECK(record.copied_length == 1U && record.value[0] == 0x55);
 
 	value.data = NULL;
 	value.len = 0U;

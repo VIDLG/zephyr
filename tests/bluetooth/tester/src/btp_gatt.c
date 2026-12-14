@@ -1074,16 +1074,16 @@ static uint8_t alloc_value(struct bt_gatt_attr *attr, struct set_value *data)
 		}
 	}
 
+#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
+	/* Keep the initial, unmodified storage result if admission fails. */
+	observation_cookie = notify_observation_begin(attr, data);
+#endif
 	/* Notify takes precedence when both bits are set. Reserve before growing storage. */
 	indicate = (ccc_value & BT_GATT_CCC_NOTIFY) == 0U &&
 		   (ccc_value & BT_GATT_CCC_INDICATE) != 0U;
 	if (indicate && !atomic_cas(&indicate_in_flight, 0, 1)) {
 		return BTP_STATUS_FAILED;
 	}
-
-#if defined(CONFIG_BTTESTER_NOTIFY_OBSERVATION)
-	observation_cookie = notify_observation_begin(attr, data);
-#endif
 
 	/*
 	 * Grow the value buffer if the host stores a longer value. The length is
